@@ -11,7 +11,6 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r load-data}
-# Install NPSpecies hanya jika belum terpasang (agar tidak install ulang setiap knit)
 if (!requireNamespace("NPSpecies", quietly = TRUE)) {
   devtools::install_github("frankiethull/NPSpecies")
 }
@@ -23,15 +22,11 @@ library(tidyr)
 library(ggplot2)
 library(DT)
 
-# TRUE  = hanya unit yang namanya mengandung "National Park"
-# FALSE = SEMUA unit NPS (national park, monument, seashore, dll.)
 only_national_parks <- TRUE
 
-# Data lengkap semua taman (tanpa filter top_visited), ~443 ribu baris
 nps_data <- NPSpecies::species |>
   as_tibble() |>
   select(-any_of(c("CategorySort", "TaxonCode", "TSN"))) |>
-  # Pastikan kolom kosong ("") dianggap NA dan kolom bukti bertipe numerik
   mutate(
     across(c(Nativeness, Abundance, Occurrence, OzoneSensitiveStatus,
              TEStatus, GRank, SRank),
@@ -266,8 +261,7 @@ server <- function(input, output, session) {
     ozone_df <- nps_data |>
       filter(!is.na(OzoneSensitiveStatus)) |>
       count(ParkName, OzoneSensitiveStatus)
-
-    # Dengan banyak taman, tampilkan 20 teratas agar grafik tetap terbaca
+    
     top_parks <- ozone_df |>
       group_by(ParkName) |> summarise(total = sum(n), .groups = "drop") |>
       slice_max(total, n = 20)
