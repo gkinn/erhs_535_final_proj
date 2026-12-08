@@ -1,0 +1,1058 @@
+---
+title: "NPSpecies Explorer"
+
+output:
+  html_document:
+    self_contained: true
+    theme:
+      version: 5
+      bootswatch: flatly
+      primary: "#2c6e49"
+---
+
+```{r setup, include=FALSE}
+# Knit this file once -> you get ONE self-contained HTML file.
+# The HTML needs no R, no Shiny server and no chunk-by-chunk running:
+# all filtering, charts, tables and maps run in the browser (JavaScript).
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+```{r load-data}
+if (!requireNamespace("NPSpecies", quietly = TRUE)) {
+  devtools::install_github("frankiethull/NPSpecies")}
+
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(htmltools)
+library(htmlwidgets)
+library(leaflet)
+library(sf)
+library(NPSpecies)
+
+only_national_parks <- TRUE
+
+nps_data <- NPSpecies::species %>%
+  as_tibble() %>%
+  select(-any_of(c("CategorySort", "TaxonCode", "TSN"))) %>%
+  mutate(
+    across(c(Nativeness, Abundance, Occurrence, OzoneSensitiveStatus,
+             TEStatus, GRank, SRank),
+           ~ na_if(as.character(.x), "")),
+    across(any_of(c("Observations", "Vouchers", "References")),
+           ~ suppressWarnings(as.numeric(.x)))) %>%
+  mutate(
+    Nativeness_Clean = coalesce(Nativeness, "Unknown"),
+    Abundance_Clean  = coalesce(Abundance, "Unknown"),
+    Occurrence_Clean = coalesce(Occurrence, "Unknown"),
+    Ozone_Clean      = coalesce(OzoneSensitiveStatus, "Not Listed / Unknown")) %>%
+  filter(!is.na(ParkName))
+
+if (only_national_parks) {
+  nps_data <- nps_data %>%
+    filter(grepl("National Park", ParkName))}
+
+park_list     <- sort(unique(nps_data$ParkName))
+n_parks       <- length(park_list)
+all_label     <- paste0("All ", n_parks, " Parks")
+category_list <- sort(unique(nps_data$CategoryName))
+```
+
+```{r park-coordinates}
+# Park coordinates (the 63 parks from your map code). The five extra rows are
+# NPSpecies units whose names contain "National Park" but that are not in the
+# list of 63; their coordinates are approximate.
+all_63_parks <- tribble(
+  ~ParkCode, ~lat, ~lng,
+  "ACAD", 44.3386, -68.2733,   "NPSA", -14.2583, -170.6833,
+  "ARCH", 38.7331, -109.5925,  "BADL", 43.8554, -102.3397,
+  "BIBE", 29.1275, -103.2425,  "BISC", 25.4824, -80.2083,
+  "BLCA", 38.5754, -107.7416,  "BRCA", 37.5930, -112.1871,
+  "CANY", 38.3269, -109.8783,  "CARE", 38.3670, -111.2615,
+  "CAVE", 32.1479, -104.5567,  "CHIS", 34.0069, -119.7785,
+  "CONG", 33.7948, -80.7821,   "CRLA", 42.8684, -122.1685,
+  "CUVA", 41.2808, -81.5678,   "DEVA", 36.5054, -117.0794,
+  "DENA", 63.1148, -151.1926,  "DRTO", 24.6285, -82.8732,
+  "EVER", 25.2866, -80.8987,   "GAAR", 67.7881, -153.2917,
+  "JEFF", 38.6247, -90.1848,   "GLAC", 48.7596, -113.7870,
+  "GLBA", 58.6658, -136.9002,  "GRCA", 36.1069, -112.1129,
+  "GRTE", 43.7904, -110.6818,  "GRBA", 38.9833, -114.3000,
+  "GRSA", 37.7916, -105.5943,  "GRSM", 35.6118, -83.4895,
+  "GUMO", 31.9452, -104.8725,  "HALE", 20.7204, -156.1552,
+  "HAVO", 19.4194, -155.2885,  "HOSP", 34.5217, -93.0424,
+  "INDU", 41.6533, -87.0524,   "ISRO", 47.9959, -88.9093,
+  "JOTR", 33.8734, -115.9010,  "KATM", 58.5975, -154.6937,
+  "KEFJ", 59.9154, -149.6500,  "KICA", 36.8879, -118.5551,
+  "KOVA", 67.3356, -159.1244,  "LACL", 60.4127, -154.3235,
+  "LAVO", 40.4977, -121.4207,  "MACA", 37.1870, -86.1005,
+  "MEVE", 37.2309, -108.4618,  "MORA", 46.8800, -121.7269,
+  "NERI", 37.8781, -81.0189,   "NOCA", 48.7718, -121.2985,
+  "OLYM", 47.8021, -123.6044,  "PEFO", 34.9099, -109.8068,
+  "PINN", 36.4906, -121.1825,  "REDW", 41.2132, -124.0046,
+  "ROMO", 40.3428, -105.6836,  "SAGU", 32.2967, -111.1666,
+  "SEQU", 36.4864, -118.5658,  "SHEN", 38.2928, -78.6796,
+  "THRO", 46.9790, -103.5387,  "VIIS", 18.3424, -64.7486,
+  "VOYA", 48.4841, -92.8271,   "WHSA", 32.7872, -106.3257,
+  "WICA", 43.6046, -103.4213,  "WRST", 61.7104, -142.9857,
+  "YELL", 44.4280, -110.5885,  "YOSE", 37.8651, -119.5383,
+  "ZION", 37.2982, -113.0263,
+  # extra NPSpecies units (approximate centres)
+  "SEKI", 36.5000, -118.6500,  # Sequoia and Kings Canyon (combined record)
+  "WEAR", 66.9000, -162.5900,  # Western Arctic National Parklands
+  "BAWA", 39.0500, -76.8500,   # Baltimore-Washington Parkway
+  "OXRU", 38.8300, -76.9900,   # Oxon Run Parkway
+  "WOTR", 38.9366, -77.2649    # Wolf Trap
+)
+
+parks_tbl <- nps_data %>%
+  distinct(ParkCode, ParkName) %>%
+  arrange(ParkName) %>%
+  distinct(ParkName, .keep_all = TRUE) %>%
+  left_join(all_63_parks, by = "ParkCode")
+
+stopifnot(identical(parks_tbl$ParkName, park_list))
+```
+
+```{r boundaries}
+# U.S. boundaries: lower 48 states + Alaska + Hawaii
+sf_use_s2(FALSE)
+geom_of <- function(m) {
+  g <- st_geometry(st_as_sf(m))
+  suppressWarnings(st_crs(g) <- 4326)
+  g
+}
+usa <- st_cast(st_sf(geometry = geom_of(maps::map("world", regions = "USA", fill = TRUE, plot = FALSE))),
+               "POLYGON", warn = FALSE)
+cen <- suppressWarnings(st_coordinates(st_centroid(st_geometry(usa))))
+keep <- (cen[, 2] > 51 & cen[, 1] < -129) |                                    # Alaska
+        (cen[, 2] > 18 & cen[, 2] < 23 & cen[, 1] > -161 & cen[, 1] < -154)   # Hawaii
+mainland <- st_sf(geometry = geom_of(maps::map("state", fill = TRUE, plot = FALSE)))
+mainland <- st_sf(geometry = suppressWarnings(
+  st_simplify(st_geometry(mainland), dTolerance = 0.01, preserveTopology = TRUE)))
+# Alaska and Hawaii are kept un-simplified so the islands keep their shape
+borders <- rbind(mainland, st_sf(geometry = st_geometry(usa)[keep]))
+```
+
+```{r encode-data}
+# Compact encoding of the whole dataset (one row per species per park).
+# It is compressed and embedded in the HTML, and decoded by the browser.
+enc0 <- function(x) { f <- factor(x); list(code = as.integer(f) - 1L, lev = levels(f)) }
+enc1 <- function(x) { f <- factor(x); list(code = ifelse(is.na(f), 0L, as.integer(f)), lev = levels(f)) }
+num  <- function(x) as.integer(round(coalesce(x, 0)))
+
+d <- nps_data %>%
+  mutate(CategoryName = coalesce(CategoryName, "Unknown"),
+         SciName = coalesce(SciName, ""),
+         CommonNames = na_if(CommonNames, ""))
+
+e_cat <- enc0(d$CategoryName);      e_nat <- enc0(d$Nativeness_Clean)
+e_abu <- enc0(d$Abundance_Clean);   e_occ <- enc0(d$Occurrence_Clean)
+e_te  <- enc1(d$TEStatus);          e_oz  <- enc1(d$OzoneSensitiveStatus)
+e_gr  <- enc1(d$GRank);             e_sr  <- enc1(d$SRank)
+e_sci <- enc0(d$SciName);           e_com <- enc1(d$CommonNames)
+
+payload <- list(
+  allLabel = all_label,
+  parks = lapply(seq_len(nrow(parks_tbl)), function(i) {
+    list(c = parks_tbl$ParkCode[i], n = parks_tbl$ParkName[i],
+         lat = parks_tbl$lat[i], lng = parks_tbl$lng[i])
+  }),
+  dict = list(cat = e_cat$lev, nat = e_nat$lev, abu = e_abu$lev, occ = e_occ$lev,
+              te = e_te$lev, oz = e_oz$lev, gr = e_gr$lev, sr = e_sr$lev,
+              sci = e_sci$lev, com = e_com$lev),
+  rows = list(
+    p = match(d$ParkName, park_list) - 1L,
+    k = e_cat$code, n = e_nat$code, a = e_abu$code, o = e_occ$code,
+    t = e_te$code, z = e_oz$code, g = e_gr$code, s = e_sr$code,
+    ob = num(d$Observations), vo = num(d$Vouchers), rf = num(d$References),
+    si = e_sci$code, cm = e_com$code)
+)
+
+json <- jsonlite::toJSON(payload, auto_unbox = TRUE, na = "null", digits = NA)
+data_b64 <- jsonlite::base64_enc(memCompress(charToRaw(enc2utf8(as.character(json))), "gzip"))
+```
+
+```{r ui-helpers}
+`%||%` <- function(a, b) if (is.null(a)) b else a
+
+sel_input <- function(id, label, choices, selected = NULL) {
+  vals <- unname(choices); labs <- names(choices) %||% choices
+  tagList(
+    tags$label(`for` = id, class = "form-label fw-semibold small mb-1 mt-2", label),
+    tags$select(id = id, class = "form-select form-select-sm",
+      lapply(seq_along(vals), function(i)
+        tags$option(value = vals[i], selected = if (identical(vals[i], selected)) NA else NULL, labs[i]))))
+}
+
+chk <- function(id, label, checked = FALSE, value = label) {
+  tags$div(class = "form-check",
+    tags$input(class = "form-check-input", type = "checkbox", id = id, value = value,
+               checked = if (checked) NA else NULL),
+    tags$label(class = "form-check-label", `for` = id, label))
+}
+
+how_to <- function(...) {
+  tags$details(class = "card card-body mb-3 py-2",
+    tags$summary(class = "fw-semibold", "How to use this tab"),
+    tags$ol(class = "mt-2 mb-0", ...))}
+
+# Plain Bootstrap-5 layout helpers (no bslib components, so the page behaves the
+# same with any bslib/rmarkdown version)
+sidebar <- function(..., width = 340) tags$aside(class = "nps-side", ...)
+layout_sidebar <- function(sidebar, ..., fillable = FALSE) {
+  div(class = "nps-layout", sidebar, div(class = "nps-main", ...))
+}
+tab_counter <- 0
+make_tabs <- function(panels, card = FALSE) {
+  tab_counter <<- tab_counter + 1
+  ids <- paste0("nps-tabs-", tab_counter, "-", seq_along(panels))
+  nav <- tags$ul(class = paste("nav nav-tabs", if (card) "card-header-tabs"), role = "tablist",
+    lapply(seq_along(panels), function(i)
+      tags$li(class = "nav-item", role = "presentation",
+        tags$button(class = paste("nav-link", if (i == 1) "active"), type = "button", role = "tab",
+                    `data-bs-toggle` = "tab", `data-bs-target` = paste0("#", ids[i]),
+                    `aria-selected` = if (i == 1) "true" else "false", panels[[i]]$title))))
+  body <- div(class = "tab-content",
+    lapply(seq_along(panels), function(i)
+      div(class = paste("tab-pane fade", if (i == 1) "show active"), id = ids[i], role = "tabpanel",
+          panels[[i]]$content)))
+  if (card) div(class = "card mb-3", div(class = "card-header", nav), div(class = "card-body", body))
+  else tagList(nav, div(class = "pt-3", body))
+}
+nav_panel <- function(title, ...) list(title = title, content = tagList(...))
+navset_tab <- function(...) make_tabs(list(...), FALSE)
+navset_card_tab <- function(...) make_tabs(list(...), TRUE)
+
+defs <- function(...) {
+  tags$dl(class = "small mb-0", lapply(list(...), function(x)
+    tagList(tags$dt(x[[1]]), tags$dd(class = "mb-1", x[[2]]))))
+}
+
+# Left-sidebar block (placed under the dropdowns): reading guide, glossary, live legend
+legend_blocks <- function(pid, how, glossary) {
+  tagList(
+    div(class = "legend-box", tags$h6("How to read the map"), how),
+    div(class = "legend-box", tags$h6("What do the terms mean?"), glossary),
+    div(class = "legend-box", tags$h6("Legend"), div(id = paste0(pid, "-legend"))),
+    div(class = "legend-box", id = paste0(pid, "-summary")))
+}
+
+d_native <- list("Native", "Occurs in the park through natural processes, i.e. it belongs to the park's natural ecosystem.")
+d_non    <- list("Non-native", "Occurs in the park because of human activity (introduced on purpose or by accident). Some become invasive.")
+d_unk    <- list("Unknown", "Nativeness is blank in NPSpecies: not yet determined or not recorded. It does not mean rare or invasive.")
+
+regions <- list(
+  all     = list(lbl = "Wide view",       b = c(-170, 17, -64, 72)),
+  lower48 = list(lbl = "Lower 48 states", b = c(-125, 24, -66, 50)),
+  ak      = list(lbl = "Alaska",          b = c(-170, 54, -130, 71.5)),
+  hi      = list(lbl = "Hawaii",          b = c(-161, 18.5, -154.5, 22.5)),
+  samoa   = list(lbl = "American Samoa",  b = c(-171.5, -15, -169, -13.5)),
+  vi      = list(lbl = "U.S. Virgin Is.", b = c(-65.2, 18.1, -64.5, 18.6))
+)
+
+js_register <- "function(el, x, pid) {
+  window.NPS = window.NPS || {maps: {}, cbs: {}};
+  window.NPS.maps[pid] = this;
+  if (window.NPS.cbs[pid]) window.NPS.cbs[pid](this);
+}"
+
+make_map <- function(pid) {
+  leaflet(width = "100%", height = 560, options = leafletOptions(minZoom = 2, zoomSnap = 0.5)) %>%
+    addProviderTiles(providers$Esri.WorldTopoMap,      group = "Topographic (Esri)") %>%
+    addProviderTiles(providers$OpenTopoMap,            group = "Topographic + contours (OpenTopoMap)") %>%
+    addProviderTiles(providers$Esri.WorldShadedRelief, group = "Shaded relief (mountains)") %>%
+    addProviderTiles(providers$Esri.NatGeoWorldMap,    group = "National Geographic") %>%
+    addProviderTiles(providers$Esri.WorldImagery,      group = "Satellite") %>%
+    addPolygons(data = borders, fillColor = "#e2e8f0", fillOpacity = 0.15,
+                color = "#0f172a", weight = 1.5, opacity = 0.9, group = "U.S. boundaries") %>%
+    fitBounds(-170, 17, -64, 72) %>%
+    addLayersControl(
+      baseGroups = c("Topographic (Esri)", "Topographic + contours (OpenTopoMap)",
+                     "Shaded relief (mountains)", "National Geographic", "Satellite"),
+      overlayGroups = "U.S. boundaries",
+      options = layersControlOptions(collapsed = TRUE)) %>%
+    onRender(js_register, data = pid)
+}
+
+map_card <- function(pid, title) {
+  div(class = "card mb-3",
+    div(class = "card-header d-flex flex-wrap justify-content-between align-items-center gap-2",
+      tags$span(class = "fw-semibold", title),
+      div(class = "nps-zoom", `data-pid` = pid,
+        lapply(regions, function(r) tags$button(type = "button",
+          class = "btn btn-outline-secondary btn-sm me-1", `data-b` = paste(r$b, collapse = ","), r$lbl)))),
+    div(class = "card-body p-1", make_map(pid)))
+}
+
+simple_card <- function(header, ...) {
+  div(class = "card mb-3", div(class = "card-header", header), div(class = "card-body", ...))
+}
+
+stat_box <- function(title, id, cls) {
+  div(class = "col-md-4",
+    div(class = paste("card", cls),
+      div(class = "card-body py-2", div(class = "small", title), div(class = "fs-3 fw-bold", id = id, "\u2013"))))
+}
+```
+
+```{r build-app}
+default_a <- if ("Yellowstone National Park" %in% park_list) "Yellowstone National Park" else park_list[1]
+default_b <- if ("Yosemite National Park" %in% park_list) "Yosemite National Park" else park_list[2]
+cat_choices <- c("All Categories", category_list)
+
+guide <- nav_panel(
+  title = "0. Guide",
+  simple_card("Welcome to the NPSpecies Comprehensive Explorer",
+    p("This page explores species lists from the U.S. National Park Service (NPSpecies database). ",
+      "Use the tabs at the top to move between analyses. Each tab has a collapsible 'How to use this tab' box, ",
+      "an interactive map of the parks (Alaska and Hawaii included) and a legend on the left explaining every term."),
+    tags$ul(
+      tags$li(tags$b("1. Park Explorer: "), "profile of a single park (species counts, native share, threatened species, searchable species list)."),
+      tags$li(tags$b("2. Compare Parks: "), "side-by-side species counts of two parks by category."),
+      tags$li(tags$b("3. Abundance & Occurrence: "), "how common species are and their occurrence status, for one park or all parks."),
+      tags$li(tags$b("4. Scientific Evidence: "), "how well species are documented (observations, vouchers, references)."),
+      tags$li(tags$b("5. Ozone & Rarity: "), "ozone-sensitive plants by park, and species whose global and state rarity ranks differ.")),
+    p(tags$b("General tips: "), "controls in the left sidebar update the map, charts and tables instantly. ",
+      "Click a circle on a map for details; use the layer button (top right of each map) to switch to a topographic, ",
+      "shaded-relief or satellite basemap. Tables can be searched, sorted by clicking a column header, and paged."),
+    p(tags$b("Map basics: "), "each circle is one national park. Circle ", tags$b("color"), " and ", tags$b("size"),
+      " show the variable chosen in that tab; the legend on the left explains the scale. ",
+      "Counts reflect recorded species, so parks with more survey effort can look richer.")))
+
+p1 <- nav_panel(
+  title = "1. Park Explorer",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      sel_input("p1-park", "Select National Park:", park_list, default_a),
+      tags$label(class = "form-label fw-semibold small mb-1 mt-2", "Nativeness Status:"),
+      chk("p1-nat-Native", "Native", TRUE), chk("p1-nat-Non-native", "Non-native", TRUE),
+      chk("p1-nat-Unknown", "Unknown", FALSE),
+      div(class = "mt-2", chk("p1-te", "Show Threatened/Endangered only (TEStatus)", FALSE)),
+      sel_input("p1-var", "Map shows:", c("Number of species (after filters)" = "count",
+                                           "Percent native" = "pct",
+                                           "Threatened/endangered species" = "te"), "count"),
+      legend_blocks("p1",
+        how = tagList("Each circle is a national park. The map follows the filters above. ",
+                      tags$b("Color"), " and ", tags$b("size"), " show the variable in 'Map shows'. ",
+                      "The ", tags$b("red ring"), " marks the selected park. Click a circle for its numbers."),
+        glossary = defs(d_native, d_non, d_unk,
+          list("TEStatus (T&E)", "Any species with a threatened/endangered listing or candidate status recorded in NPSpecies (federal or state)."),
+          list("% native", "Native / (all species that pass the filters). Unticking Native makes it 0%.")))),
+    how_to(
+      tags$li("Choose a park in 'Select National Park' (you can type to search the list). The map zooms to it."),
+      tags$li("Tick or untick Nativeness Status to include Native, Non-native, or Unknown species."),
+      tags$li("Tick 'Show Threatened/Endangered only' to keep species with a TEStatus listing."),
+      tags$li("Use 'Map shows' to color the map by species count, percent native, or threatened/endangered species."),
+      tags$li("Read the three boxes: total species after filtering, number of threatened/endangered species, and percent native."),
+      tags$li("'Category Chart' shows species counts per group (birds, plants, etc.) split by nativeness; 'Species Directory' lists every species, searchable by name.")),
+    map_card("p1", "Map: parks by the variable chosen on the left"),
+    div(class = "row g-3 mb-3",
+      stat_box("Total Filtered Species", "p1-total", "bg-primary text-white"),
+      stat_box("Threatened/Endangered (TEStatus)", "p1-te-n", "bg-danger text-white"),
+      stat_box("Native Species Percentage", "p1-pct", "bg-success text-white")),
+    navset_card_tab(
+      nav_panel("Category Chart", div(id = "p1-chart")),
+      nav_panel("Species Directory", div(id = "p1-table")))))
+
+p2 <- nav_panel(
+  title = "2. Compare Parks",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      sel_input("p2-a", "National Park A:", park_list, default_a),
+      sel_input("p2-b", "National Park B:", park_list, default_b),
+      sel_input("p2-cat", "Filter Category:", cat_choices, "All Categories"),
+      legend_blocks("p2",
+        how = tagList("Each circle is a national park; ", tags$b("color"), " and ", tags$b("size"),
+                      " = number of recorded species in the chosen category. The ", tags$b("blue ring"),
+                      " marks Park A and the ", tags$b("orange ring"), " marks Park B, so you can see where they are and how they compare with the rest."),
+        glossary = defs(
+          list("Category", "A taxonomic group in NPSpecies, e.g. Bird, Mammal, Vascular Plant, Insect, Fungi."),
+          list("Recorded species", "Species listed for the park in NPSpecies (any nativeness or abundance). More survey effort can mean more records.")))),
+    how_to(
+      tags$li("Pick National Park A and National Park B (choose two different parks). The map fits both."),
+      tags$li("Optionally set 'Filter Category' to focus on one group, e.g. Bird or Vascular Plant."),
+      tags$li("Read the chart: each category has two bars, one per park. Longer bars mean more recorded species."),
+      tags$li("On the map, compare the colors of the ringed parks with every other park for the same category."),
+      tags$li("Note that counts reflect recorded species, so parks with more survey effort can look richer.")),
+    map_card("p2", "Map: species count per park (Park A and Park B ringed)"),
+    simple_card("Species Count Comparison by Category", div(id = "p2-chart"))))
+
+p3 <- nav_panel(
+  title = "3. Abundance & Occurrence",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      sel_input("p3-park", "Select National Park:", c(all_label, park_list), all_label),
+      sel_input("p3-cat", "Select Species Category:", cat_choices, "All Categories"),
+      sel_input("p3-var", "Map shows species by:", c("Abundance level" = "abu", "Occurrence status" = "occ"), "abu"),
+      sel_input("p3-level", "Level / status to map:", c("All levels" = "-1"), "-1"),
+      legend_blocks("p3",
+        how = tagList("Each circle is a national park; ", tags$b("color"), " and ", tags$b("size"),
+                      " = number of species with the chosen abundance level or occurrence status (in the chosen category). ",
+                      "The two charts follow the park and category on the left; a ", tags$b("red ring"), " marks the selected park."),
+        glossary = defs(
+          list("Abundance", "How often a species is encountered in the park: Abundant > Common > Uncommon > Occasional > Rare. Unknown = blank in NPSpecies, not 'rare'."),
+          list("Occurrence", "How certain it is that the species is in the park: Present (verified), Probably Present, Unconfirmed (reported, not verified), Not In Park."),
+          list("Unknown", "The field is empty in the database."))) ),
+    how_to(
+      tags$li("Choose one park, or the 'All ... Parks' option to combine every park."),
+      tags$li("Optionally choose a species category to narrow the analysis."),
+      tags$li("Left chart: number of species at each abundance level (e.g. Common, Rare, Unknown)."),
+      tags$li("Right chart: number of species at each occurrence status (e.g. Present, Probably Present, Unconfirmed)."),
+      tags$li("Use 'Map shows species by' and 'Level / status to map' to see where, for example, 'Rare' species are concentrated."),
+      tags$li("'Unknown' means the field is empty in the database, not that the species is rare.")),
+    map_card("p3", "Map: species per park by abundance level / occurrence status"),
+    div(class = "row g-3",
+      div(class = "col-lg-6", simple_card("Species Abundance Distribution", div(id = "p3-abu-chart"))),
+      div(class = "col-lg-6", simple_card("Presence & Occurrence Status", div(id = "p3-occ-chart"))))))
+
+p4 <- nav_panel(
+  title = "4. Scientific Evidence",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      sel_input("p4-park", "Select National Park:", c(all_label, park_list), all_label),
+      sel_input("p4-var", "Map shows:", c("Total evidence records" = "tot", "Observations" = "ob",
+                                           "Vouchers" = "vo", "References" = "rf"), "tot"),
+      tags$p(class = "form-text small mb-0", "Compares total records of visual Observations, physical Vouchers, and scientific References across species categories."),
+      legend_blocks("p4",
+        how = tagList("Each circle is a national park; ", tags$b("color"), " and ", tags$b("size"),
+                      " = number of evidence records summed over all of its species. A ", tags$b("red ring"),
+                      " marks the selected park. More records means better-documented species, not more species."),
+        glossary = defs(
+          list("Observations", "Records of sightings or detections of the species in the park."),
+          list("Vouchers", "Physical specimens (e.g. in a museum or herbarium) that document the species."),
+          list("References", "Published papers or reports that mention the species in the park.")))),
+    how_to(
+      tags$li("Choose one park, or the 'All ... Parks' option."),
+      tags$li("Left chart: total records per species category, split into Observations (sightings), Vouchers (physical specimens) and References (publications)."),
+      tags$li("Right table: the 10 species with the most evidence records in your selection."),
+      tags$li("On the map, choose which evidence type colors the parks."),
+      tags$li("Higher totals mean a species is better documented, which is not the same as being more abundant.")),
+    map_card("p4", "Map: evidence records per park"),
+    div(class = "row g-3",
+      div(class = "col-lg-7", simple_card("Total Evidence Records by Species Category", div(id = "p4-chart"))),
+      div(class = "col-lg-5", simple_card("Top 10 Most Documented Species (Total Evidence)", div(id = "p4-table"))))))
+
+p5 <- nav_panel(
+  title = "5. Ozone & Rarity",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      sel_input("p5-var", "Map shows:", c("Ozone-sensitive plant species" = "oz",
+                                           "Globally secure (G5) but state-imperiled (S1/S2)" = "sec",
+                                           "Species with both a Global and a State Rank" = "both"), "oz"),
+      legend_blocks("p5",
+        how = tagList("Each circle is a national park; ", tags$b("color"), " and ", tags$b("size"),
+                      " = number of species that match the variable chosen above. The charts and table on this tab always cover all parks."),
+        glossary = defs(
+          list("O", "Ozone-sensitive plant: shows visible injury at ozone levels found in many regions."),
+          list("O, BI", "Ozone-sensitive and also used as a bioindicator, i.e. injury is used to monitor ozone."),
+          list("GRank (global rank)", "NatureServe rank of the species worldwide: G1 critically imperiled ... G5 secure; GNR = not ranked."),
+          list("SRank (state rank)", "Rank within a state, e.g. 'CA: S1' = critically imperiled in California ... S5 secure; SNR = not ranked.")))),
+    how_to(
+      tags$li("Left chart (no controls needed): the 20 parks with the most ozone-sensitive plant species. 'O' = ozone-sensitive; 'O, BI' = ozone-sensitive and also used as a bioindicator."),
+      tags$li("Right table: species that have both a Global Rank (GRank) and a State Rank (SRank). Use the search box under each column header to filter, e.g. type 'G5' in Global Rank and 'S1' in State Rank to find globally secure species that are imperiled in a state."),
+      tags$li("Click a column header to sort. Rank codes run from 1 (critically imperiled) to 5 (secure)."),
+      tags$li("Use 'Map shows' to see where ozone-sensitive plants or globally secure but state-imperiled species are concentrated."),
+      tags$li("The ozone chart counts sensitive species, not ozone pollution levels.")),
+    map_card("p5", "Map: parks by the variable chosen on the left"),
+    div(class = "row g-3",
+      div(class = "col-lg-6", simple_card("Ozone-Sensitive Plant Species (Top 20 Parks)", div(id = "p5-chart"))),
+      div(class = "col-lg-6", simple_card("Global Rank (GRank) vs. State Rank (SRank) Overview",
+        p("Explore species that may be globally secure (G5) yet imperiled at the state level (S1/S2)."),
+        div(id = "p5-table"))))))
+
+css_app <- "
+.main-container { max-width: 1600px !important; }
+.nps-layout { display:grid; grid-template-columns:340px minmax(0,1fr); gap:18px; align-items:start; }
+.nps-side { background:#fff; border:1px solid #dee2e6; border-radius:.5rem; padding:10px 14px 14px;
+            position:sticky; top:8px; max-height:calc(100vh - 16px); overflow:auto; }
+.nps-main { min-width:0; }
+.nps-side .form-check { display:flex; gap:6px; align-items:flex-start; padding-left:0; margin-bottom:2px; }
+.nps-side .form-check-input { float:none; margin:3px 0 0 0; flex:0 0 auto; }
+@media (max-width: 992px) { .nps-layout { grid-template-columns:1fr; } .nps-side { position:static; max-height:none; } }
+.legend-box { background:#f8fafc; border-left:4px solid #2c6e49; padding:8px 10px; margin:12px 0 0 0;
+              font-size:13px; line-height:1.45; }
+.legend-box h6 { margin:0 0 4px 0; font-weight:700; }
+.legend-box dt { font-weight:700; }
+.legend-box dd { margin-left:0; }
+.nps-ring-label { background:transparent; border:none; box-shadow:none; font-weight:700; font-size:15px; color:#111827;
+                  text-shadow:0 0 3px #fff, 0 0 3px #fff; }
+.nps-ring-label:before { display:none; }
+.nps-table td, .nps-table th { font-size:13px; }
+"
+
+engine_js <- r"---((function () {
+'use strict';
+window.NPS = window.NPS || { maps: {}, cbs: {} };
+
+var $ = function (id) { return document.getElementById(id); };
+var fmt = function (v) { return Number(v).toLocaleString('en-US'); };
+var arr = function (x) { return [].concat(x); };
+var esc = function (s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+};
+var round1 = function (x) { return Math.round(x * 10) / 10; };
+
+/* ---------- data loading (zlib + base64 embedded by R) ---------- */
+async function loadData() {
+  var txt = $('nps-data').textContent.replace(/\s+/g, '');
+  var bin = atob(txt);
+  var u8 = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  var stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return JSON.parse(await new Response(stream).text());
+}
+
+/* ---------- colour ramps ---------- */
+var RAMPS = {
+  viridis: ['#440154', '#414487', '#2a788e', '#22a884', '#7ad151', '#fde725'],
+  ylorrd: ['#ffffcc', '#fed976', '#fd8d3c', '#e31a1c', '#800026']
+};
+function hex2rgb(h) { return [1, 3, 5].map(function (i) { return parseInt(h.substr(i, 2), 16); }); }
+function ramp(name, t) {
+  var s = RAMPS[name]; t = Math.max(0, Math.min(1, t));
+  var x = t * (s.length - 1), i = Math.min(Math.floor(x), s.length - 2), f = x - i;
+  var a = hex2rgb(s[i]), b = hex2rgb(s[i + 1]);
+  return 'rgb(' + a.map(function (v, j) { return Math.round(v + (b[j] - v) * f); }).join(',') + ')';
+}
+
+/* ---------- SVG horizontal bar chart ---------- */
+function niceStep(r) {
+  if (!(r > 0)) return 1;
+  var p = Math.pow(10, Math.floor(Math.log10(r))), m = r / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+function barChart(el, o) {
+  var cats = o.cats, S = o.series.length, n = cats.length, mode = o.mode || 'stack';
+  var title = o.title ? '<div class="fw-semibold mb-1">' + esc(o.title) + '</div>' : '';
+  if (!n) { el.innerHTML = title + '<div class="text-muted p-3">No data for this selection.</div>'; return; }
+  var maxLabel = 0;
+  cats.forEach(function (c) { maxLabel = Math.max(maxLabel, String(c).length); });
+  var lw = Math.min(290, Math.max(60, maxLabel * 6.4 + 14));
+  var W = 760, left = lw, right = 24, top = (o.legend === false ? 8 : 30), bottom = 46;
+  var rowH = mode === 'group' ? S * 15 + 10 : 24;
+  var H = top + n * rowH + bottom, max = 0, c, s;
+  for (c = 0; c < n; c++) {
+    if (mode === 'stack') { var t = 0; for (s = 0; s < S; s++) t += o.vals[s][c]; max = Math.max(max, t); }
+    else for (s = 0; s < S; s++) max = Math.max(max, o.vals[s][c]);
+  }
+  var step = niceStep(max / 5), nt = Math.max(1, Math.ceil(max / step - 1e-9)), tmax = nt * step;
+  var x = function (v) { return left + (v / tmax) * (W - left - right); };
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:' + W + 'px;font-size:12px" role="img">';
+  for (var k = 0; k <= nt; k++) {
+    var xx = x(k * step);
+    svg += '<line x1="' + xx + '" x2="' + xx + '" y1="' + top + '" y2="' + (top + n * rowH) + '" stroke="#e5e7eb"/>' +
+           '<text x="' + xx + '" y="' + (top + n * rowH + 15) + '" text-anchor="middle" fill="#4b5563">' + fmt(k * step) + '</text>';
+  }
+  for (c = 0; c < n; c++) {
+    var y0 = top + c * rowH, lab = String(cats[c]), maxCh = Math.floor((lw - 14) / 6.4);
+    if (lab.length > maxCh) lab = lab.slice(0, maxCh - 1) + '\u2026';
+    svg += '<text x="' + (left - 6) + '" y="' + (y0 + rowH / 2 + 4) + '" text-anchor="end" fill="#111827">' + esc(lab) + '</text>';
+    if (mode === 'stack') {
+      var acc = 0;
+      for (s = 0; s < S; s++) {
+        var v = o.vals[s][c]; if (!(v > 0)) continue;
+        svg += '<rect x="' + x(acc) + '" y="' + (y0 + 3) + '" width="' + (x(acc + v) - x(acc)) + '" height="' + (rowH - 6) +
+               '" fill="' + o.series[s].color + '"><title>' + esc(cats[c] + ' \u2013 ' + o.series[s].name + ': ' + fmt(v)) + '</title></rect>';
+        acc += v;
+      }
+    } else if (mode === 'group') {
+      for (s = 0; s < S; s++) {
+        var gv = o.vals[s][c];
+        svg += '<rect x="' + left + '" y="' + (y0 + 4 + s * 15) + '" width="' + Math.max(0, x(gv) - left) + '" height="13" fill="' +
+               o.series[s].color + '"><title>' + esc(o.series[s].name + ' \u2013 ' + cats[c] + ': ' + fmt(gv)) + '</title></rect>';
+      }
+    } else {
+      svg += '<rect x="' + left + '" y="' + (y0 + 3) + '" width="' + Math.max(0, x(o.vals[0][c]) - left) + '" height="' + (rowH - 6) +
+             '" fill="' + o.colors[c] + '"><title>' + esc(cats[c] + ': ' + fmt(o.vals[0][c])) + '</title></rect>';
+    }
+  }
+  svg += '<text x="' + ((left + W - right) / 2) + '" y="' + (H - 8) + '" text-anchor="middle" fill="#374151">' + esc(o.xlab || '') + '</text>';
+  if (o.legend !== false && S > 1) {
+    var lx = left;
+    for (s = 0; s < S; s++) {
+      svg += '<rect x="' + lx + '" y="6" width="12" height="12" fill="' + o.series[s].color + '"/>' +
+             '<text x="' + (lx + 17) + '" y="16" fill="#111827">' + esc(o.series[s].name) + '</text>';
+      lx += 17 + o.series[s].name.length * 7 + 18;
+    }
+  }
+  el.innerHTML = title + svg + '</svg>';
+}
+
+/* ---------- searchable / sortable / paged table ---------- */
+function cmp(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return String(a).localeCompare(String(b));
+}
+function makeTable(el, headers, o) {
+  o = o || {};
+  var per = o.per || 8, rows = [], view = [], page = 0, sortCol = -1, sortDir = 1, q = '';
+  var cq = headers.map(function () { return ''; });
+  var simple = !!o.simple;
+  el.innerHTML =
+    (simple ? '' : '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">' +
+      '<label class="small mb-0">Search: <input type="search" class="form-control form-control-sm d-inline-block w-auto tbl-q"></label>' +
+      '<span class="small text-muted tbl-info"></span></div>') +
+    '<div class="table-responsive"><table class="table table-sm table-striped table-hover nps-table"><thead><tr>' +
+    headers.map(function (h, j) { return '<th data-j="' + j + '" style="cursor:pointer;white-space:nowrap">' + esc(h) + ' <span class="srt text-muted"></span></th>'; }).join('') +
+    '</tr>' + (o.colFilters ? '<tr>' + headers.map(function (h, j) {
+      return '<th><input type="search" class="form-control form-control-sm tbl-cq" data-j="' + j + '" placeholder="' + esc(h) + '"></th>';
+    }).join('') + '</tr>' : '') + '</thead><tbody></tbody></table></div>' +
+    (simple ? '' : '<div class="d-flex justify-content-between align-items-center"><span class="small text-muted tbl-range"></span>' +
+      '<div class="btn-group btn-group-sm"><button type="button" class="btn btn-outline-secondary tbl-prev">Previous</button>' +
+      '<span class="btn btn-outline-secondary disabled tbl-pg"></span><button type="button" class="btn btn-outline-secondary tbl-next">Next</button></div></div>');
+  var tbody = el.querySelector('tbody');
+  var timer = null;
+  function refresh() {
+    var ql = q.toLowerCase(), cl = cq.map(function (s) { return s.toLowerCase(); });
+    view = rows.filter(function (r) {
+      var j;
+      if (ql) {
+        var ok = false;
+        for (j = 0; j < r.length; j++) { if (String(r[j]).toLowerCase().indexOf(ql) >= 0) { ok = true; break; } }
+        if (!ok) return false;
+      }
+      for (j = 0; j < cl.length; j++) { if (cl[j] && String(r[j]).toLowerCase().indexOf(cl[j]) < 0) return false; }
+      return true;
+    });
+    if (sortCol >= 0) view = view.slice().sort(function (a, b) { return cmp(a[sortCol], b[sortCol]) * sortDir; });
+    var pp = simple ? Math.max(1, view.length) : per;
+    var pages = Math.max(1, Math.ceil(view.length / pp));
+    if (page >= pages) page = pages - 1;
+    var start = page * pp, slice = view.slice(start, start + pp);
+    tbody.innerHTML = slice.length ? slice.map(function (r) {
+      return '<tr>' + r.map(function (c) { return '<td>' + esc(c) + '</td>'; }).join('') + '</tr>';
+    }).join('') : '<tr><td colspan="' + headers.length + '" class="text-muted">No matching records</td></tr>';
+    el.querySelectorAll('.srt').forEach(function (sp, j) { sp.textContent = j === sortCol ? (sortDir > 0 ? '\u25B2' : '\u25BC') : ''; });
+    if (!simple) {
+      el.querySelector('.tbl-range').textContent = view.length ?
+        'Showing ' + fmt(start + 1) + ' to ' + fmt(Math.min(start + pp, view.length)) + ' of ' + fmt(view.length) + ' entries' : 'No entries';
+      el.querySelector('.tbl-pg').textContent = (page + 1) + ' / ' + fmt(pages);
+      el.querySelector('.tbl-prev').disabled = page === 0;
+      el.querySelector('.tbl-next').disabled = page >= pages - 1;
+      el.querySelector('.tbl-info').textContent = rows.length !== view.length ? '(filtered from ' + fmt(rows.length) + ' entries)' : '';
+    }
+  }
+  function later() { clearTimeout(timer); timer = setTimeout(function () { page = 0; refresh(); }, 150); }
+  el.querySelectorAll('thead th[data-j]').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var j = +th.getAttribute('data-j');
+      if (sortCol === j) sortDir = -sortDir; else { sortCol = j; sortDir = 1; }
+      refresh();
+    });
+  });
+  if (!simple) {
+    el.querySelector('.tbl-q').addEventListener('input', function (e) { q = e.target.value; later(); });
+    el.querySelector('.tbl-prev').addEventListener('click', function () { page = Math.max(0, page - 1); refresh(); });
+    el.querySelector('.tbl-next').addEventListener('click', function () { page++; refresh(); });
+  }
+  el.querySelectorAll('.tbl-cq').forEach(function (inp) {
+    inp.addEventListener('input', function (e) { cq[+inp.getAttribute('data-j')] = e.target.value; later(); });
+  });
+  return { setRows: function (r) { rows = r; page = 0; refresh(); } };
+}
+
+/* ---------- definitions shown in the legend ---------- */
+var AB_DEF = {
+  'Abundant': 'very numerous in suitable habitat',
+  'Common': 'easily found in suitable habitat',
+  'Uncommon': 'present, but not seen on every visit or in small numbers',
+  'Occasional': 'seen only a few times, or irregularly',
+  'Rare': 'few individuals; only a few sightings',
+  'Unknown': 'abundance not recorded in NPSpecies (blank), which does not mean rare'
+};
+var OC_DEF = {
+  'Present': 'occurrence in the park is verified',
+  'Probably Present': 'likely occurs, but evidence is not strong enough to confirm',
+  'Unconfirmed': 'reported, but not verified; needs confirmation',
+  'Not In Park': 'listed in the past, but evidence indicates it is not in the park',
+  'Unknown': 'occurrence status not recorded in NPSpecies (blank)'
+};
+
+/* ---------- main ---------- */
+function init(D) {
+  var k;
+  for (k in D.dict) D.dict[k] = arr(D.dict[k]);
+  for (k in D.rows) D.rows[k] = arr(D.rows[k]);
+  var dict = D.dict, R = D.rows, parks = D.parks, P = parks.length, N = R.p.length;
+  var CAT = dict.cat, NAT = dict.nat, ABU = dict.abu, OCC = dict.occ;
+  var NATIVE = NAT.indexOf('Native');
+  var parkIdx = {}; parks.forEach(function (p, i) { parkIdx[p.n] = i; });
+  var ALL_LABEL = D.allLabel;
+  var NATCOL = { 'Native': '#2c6e49', 'Non-native': '#d95f02', 'Unknown': '#999999' };
+  var SET2 = ['#66c2a5', '#fc8d62', '#8da0cb', '#e78ac3', '#a6d854', '#ffd92f', '#e5c494', '#b3b3b3'];
+  var DARK2 = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666'];
+  var zero = function (n) { var a = new Array(n); for (var i = 0; i < n; i++) a[i] = 0; return a; };
+
+  /* ----- maps ----- */
+  var MAPS = {}, STATE = {};
+  var BOUNDS = [[17, -170], [72, -64]];
+  function renderMap(pid) {
+    var o = STATE[pid], m = MAPS[pid];
+    if (!o || !m) return;
+    m.layer.clearLayers(); m.hl.clearLayers();
+    var i, lo = Infinity, hi = -Infinity, smin = Infinity, smax = -Infinity, shown = [];
+    for (i = 0; i < P; i++) {
+      var s = o.sizes[i], v = o.vals[i];
+      if (parks[i].lat == null) continue;
+      if (s > 0 && v != null) {
+        shown.push(i); lo = Math.min(lo, v); hi = Math.max(hi, v);
+        smin = Math.min(smin, Math.sqrt(s)); smax = Math.max(smax, Math.sqrt(s));
+      }
+    }
+    var dom = o.domain || (shown.length ? [lo, hi] : [0, 1]);
+    if (dom[1] === dom[0]) dom = [dom[0], dom[0] + 1];
+    var rad = {};
+    shown.forEach(function (j) {
+      rad[j] = smax === smin ? 12 : 5 + (Math.sqrt(o.sizes[j]) - smin) / (smax - smin) * 17;
+    });
+    for (i = 0; i < P; i++) {   // parks without data: small grey dashed circle
+      if (parks[i].lat == null || rad[i] !== undefined) continue;
+      L.circleMarker([parks[i].lat, parks[i].lng], { radius: 4, color: '#64748b', weight: 1, dashArray: '2', fillColor: '#e2e8f0', fillOpacity: 0.6 })
+        .bindTooltip(parks[i].n + ' (' + parks[i].c + '): no data for this selection').addTo(m.layer);
+    }
+    shown.slice().sort(function (a, b) { return o.sizes[b] - o.sizes[a]; }).forEach(function (j) {
+      L.circleMarker([parks[j].lat, parks[j].lng], {
+        radius: rad[j], color: '#000000', weight: 1.5, fillColor: ramp(o.ramp, (o.vals[j] - dom[0]) / (dom[1] - dom[0])), fillOpacity: 0.95
+      }).bindPopup(o.popup(j)).bindTooltip(parks[j].n + ' (' + parks[j].c + ')').addTo(m.layer);
+    });
+    (o.highlights || []).forEach(function (h) {
+      if (h.i == null || h.i < 0 || parks[h.i].lat == null) return;
+      var r = (rad[h.i] || 6) + 6;
+      var ring = L.circleMarker([parks[h.i].lat, parks[h.i].lng], { radius: r, color: h.color, weight: 4, fill: false, interactive: false });
+      if (h.text) ring.bindTooltip(h.text, { permanent: true, direction: 'top', offset: [0, -r], className: 'nps-ring-label' });
+      ring.addTo(m.hl);
+    });
+    // legend (left sidebar)
+    var stops = [0, 0.2, 0.4, 0.6, 0.8, 1].map(function (t) { return ramp(o.ramp, t); }).join(',');
+    var lf = function (v) { return fmt(Math.round(v * 10) / 10) + (o.suffix || ''); };
+    $(pid + '-legend').innerHTML =
+      '<div class="fw-semibold mb-1">' + esc(o.title) + '</div>' +
+      '<div style="height:12px;border:1px solid #475569;background:linear-gradient(to right,' + stops + ')"></div>' +
+      '<div class="d-flex justify-content-between small"><span>' + lf(dom[0]) + '</span><span>' + lf(dom[1]) + '</span></div>' +
+      '<div class="small mt-2"><b>Circle size</b> = ' + esc(o.sizeLabel) + ' (bigger = more).</div>' +
+      '<div class="small"><span style="display:inline-block;width:10px;height:10px;border:1px dashed #64748b;border-radius:50%;background:#e2e8f0"></span> Grey dashed = no data for this selection.</div>' +
+      (o.extra || '');
+    var top = shown.slice().sort(function (a, b) { return o.vals[b] - o.vals[a]; }).slice(0, 3);
+    $(pid + '-summary').innerHTML =
+      '<h6>Your selection</h6>' + fmt(shown.length) + ' of ' + fmt(P) + ' parks have data.' +
+      (top.length ? '<br><b>Highest:</b> ' + top.map(function (j) { return esc(parks[j].c) + ' (' + lf(o.vals[j]) + ')'; }).join(', ') : '') +
+      (o.note ? '<div class="mt-2">' + o.note + '</div>' : '');
+  }
+  function setMap(pid, o) { STATE[pid] = o; renderMap(pid); }
+  function registerMap(pid) {
+    var attach = function (map) {
+      MAPS[pid] = { map: map, layer: L.layerGroup().addTo(map), hl: L.layerGroup().addTo(map), fitted: false };
+      var el = map.getContainer();
+      var fit = function () {
+        map.invalidateSize();
+        if (!MAPS[pid].fitted && el.offsetWidth > 0) { map.fitBounds(BOUNDS); MAPS[pid].fitted = true; }
+      };
+      if (window.ResizeObserver) new ResizeObserver(fit).observe(el);
+      setTimeout(fit, 250);
+      renderMap(pid);
+    };
+    NPS.cbs[pid] = attach;
+    if (NPS.maps[pid]) attach(NPS.maps[pid]);
+  }
+  function flyToPark(pid, i) {
+    var m = MAPS[pid]; if (!m || i == null || i < 0 || parks[i].lat == null) return;
+    m.map.flyTo([parks[i].lat, parks[i].lng], Math.max(m.map.getZoom(), 6));
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('.nps-zoom button') : null;
+    if (!b) return;
+    var m = MAPS[b.parentNode.getAttribute('data-pid')]; if (!m) return;
+    var v = b.getAttribute('data-b').split(',').map(Number);
+    m.map.flyToBounds([[v[1], v[0]], [v[3], v[2]]]);
+  });
+  function on(id, evt, fn) { var e = $(id); if (e) e.addEventListener(evt, fn); }
+
+  /* ================= Panel 1: Park Explorer ================= */
+  var p1Table = makeTable($('p1-table'), ['Category', 'Scientific Name', 'Common Names', 'Nativeness', 'Abundance', 'TE Status'], { per: 8 });
+  function p1Update() {
+    var sel = parkIdx[$('p1-park').value], teOnly = $('p1-te').checked, v = $('p1-var').value;
+    var natOn = NAT.map(function (n) { var e = $('p1-nat-' + n); return !!(e && e.checked); });
+    var cnt = zero(P), nn = zero(P), te = zero(P), byNat = [], i, j;
+    for (i = 0; i < P; i++) byNat.push(zero(NAT.length));
+    var catNat = []; for (j = 0; j < CAT.length; j++) catNat.push(zero(NAT.length));
+    var dir = [];
+    for (i = 0; i < N; i++) {
+      var nt = R.n[i];
+      if (!natOn[nt]) continue;
+      if (teOnly && R.t[i] === 0) continue;
+      var p = R.p[i];
+      cnt[p]++; byNat[p][nt]++;
+      if (nt === NATIVE) nn[p]++;
+      if (R.t[i] > 0) te[p]++;
+      if (p === sel) {
+        catNat[R.k[i]][nt]++;
+        dir.push([CAT[R.k[i]], dict.sci[R.si[i]], R.cm[i] ? dict.com[R.cm[i] - 1] : '', NAT[nt], ABU[R.a[i]], R.t[i] ? dict.te[R.t[i] - 1] : '']);
+      }
+    }
+    $('p1-total').textContent = fmt(cnt[sel]);
+    $('p1-te-n').textContent = fmt(te[sel]);
+    $('p1-pct').textContent = cnt[sel] ? round1(nn[sel] / cnt[sel] * 100) + '%' : '0%';
+    var items = [];
+    for (j = 0; j < CAT.length; j++) {
+      var tot = catNat[j].reduce(function (a, b) { return a + b; }, 0);
+      if (tot > 0) items.push({ j: j, t: tot });
+    }
+    items.sort(function (a, b) { return b.t - a.t; });
+    var ser = [], vals = [];
+    NAT.forEach(function (n, nj) {
+      if (items.some(function (it) { return catNat[it.j][nj] > 0; })) {
+        ser.push({ name: n, color: NATCOL[n] || '#6b7280' });
+        vals.push(items.map(function (it) { return catNat[it.j][nj]; }));
+      }
+    });
+    barChart($('p1-chart'), { cats: items.map(function (it) { return CAT[it.j]; }), series: ser, vals: vals, mode: 'stack', xlab: 'Number of Species' });
+    p1Table.setRows(dir);
+
+    var o = { highlights: [{ i: sel, color: '#dc2626' }], ramp: 'viridis', suffix: '', domain: null };
+    if (v === 'pct') {
+      o.vals = cnt.map(function (c, a) { return c > 0 ? round1(nn[a] / c * 100) : null; });
+      o.sizes = cnt; o.domain = [0, 100]; o.suffix = '%'; o.title = '% native species'; o.sizeLabel = 'species after filters';
+    } else if (v === 'te') {
+      o.vals = te; o.sizes = te; o.ramp = 'ylorrd'; o.title = 'Threatened/endangered species'; o.sizeLabel = 'threatened/endangered species';
+    } else {
+      o.vals = cnt; o.sizes = cnt; o.title = 'Species after filters'; o.sizeLabel = 'species after filters';
+    }
+    o.extra = '<div class="small"><span style="display:inline-block;width:10px;height:10px;border:3px solid #dc2626;border-radius:50%"></span> Red ring = selected park.</div>';
+    o.popup = function (a) {
+      var lines = NAT.map(function (n, nj) { return '<b>' + esc(n) + ':</b> ' + fmt(byNat[a][nj]); }).join('<br>');
+      return '<b>' + esc(parks[a].n) + ' (' + esc(parks[a].c) + ')</b><hr style="margin:4px 0">' +
+        '<b>Species after filters:</b> ' + fmt(cnt[a]) + '<br>' + lines + '<br>' +
+        '<b>% native:</b> ' + (cnt[a] ? round1(nn[a] / cnt[a] * 100) : 0) + '%<br><b>Threatened/endangered:</b> ' + fmt(te[a]);
+    };
+    setMap('p1', o);
+  }
+  ['p1-park', 'p1-te', 'p1-var'].forEach(function (id) { on(id, 'change', p1Update); });
+  NAT.forEach(function (n) { on('p1-nat-' + n, 'change', p1Update); });
+  on('p1-park', 'change', function () { flyToPark('p1', parkIdx[$('p1-park').value]); });
+
+  /* ================= Panel 2: Compare Parks ================= */
+  function p2Update() {
+    var a = parkIdx[$('p2-a').value], b = parkIdx[$('p2-b').value], cat = $('p2-cat').value;
+    var ci = cat === 'All Categories' ? -1 : CAT.indexOf(cat);
+    var cnt = zero(P), A = zero(CAT.length), B = zero(CAT.length), i;
+    for (i = 0; i < N; i++) {
+      if (ci >= 0 && R.k[i] !== ci) continue;
+      var p = R.p[i]; cnt[p]++;
+      if (p === a) A[R.k[i]]++;
+      if (p === b) B[R.k[i]]++;
+    }
+    var items = [];
+    for (i = 0; i < CAT.length; i++) { var t = A[i] + (a === b ? 0 : B[i]); if (A[i] + B[i] > 0) items.push({ j: i, t: t }); }
+    items.sort(function (x, y) { return y.t - x.t; });
+    var ser = [{ name: parks[a].n, color: '#2c6e49' }], vals = [items.map(function (it) { return A[it.j]; })];
+    if (a !== b) { ser.push({ name: parks[b].n, color: '#4c956c' }); vals.push(items.map(function (it) { return B[it.j]; })); }
+    barChart($('p2-chart'), {
+      cats: items.map(function (it) { return CAT[it.j]; }), series: ser, vals: vals, mode: 'group',
+      xlab: 'Number of Species', title: parks[a].n + ' vs. ' + parks[b].n
+    });
+    var hl = [{ i: a, color: '#2563eb', text: 'A' }];
+    if (b !== a) hl.push({ i: b, color: '#d95f02', text: 'B' });
+    setMap('p2', {
+      vals: cnt, sizes: cnt, ramp: 'viridis', suffix: '', domain: null, highlights: hl,
+      title: 'Species count (' + (ci < 0 ? 'all categories' : cat) + ')', sizeLabel: 'species count',
+      extra: '<div class="small"><span style="display:inline-block;width:10px;height:10px;border:3px solid #2563eb;border-radius:50%"></span> Blue ring = Park A; ' +
+             '<span style="display:inline-block;width:10px;height:10px;border:3px solid #d95f02;border-radius:50%"></span> orange ring = Park B.</div>',
+      popup: function (x) {
+        return '<b>' + esc(parks[x].n) + ' (' + esc(parks[x].c) + ')</b><hr style="margin:4px 0"><b>' +
+          esc(ci < 0 ? 'All categories' : cat) + ':</b> ' + fmt(cnt[x]) + ' species';
+      }
+    });
+  }
+  ['p2-a', 'p2-b', 'p2-cat'].forEach(function (id) { on(id, 'change', p2Update); });
+  function p2Fit() {
+    var m = MAPS.p2, a = parkIdx[$('p2-a').value], b = parkIdx[$('p2-b').value]; if (!m) return;
+    if (a === b) return flyToPark('p2', a);
+    if (parks[a].lat == null || parks[b].lat == null) return;
+    m.map.flyToBounds([[parks[a].lat, parks[a].lng], [parks[b].lat, parks[b].lng]], { padding: [80, 80], maxZoom: 7 });
+  }
+  on('p2-a', 'change', p2Fit); on('p2-b', 'change', p2Fit);
+
+  /* ================= Panel 3: Abundance & Occurrence ================= */
+  function p3Levels() {
+    var v = $('p3-var').value, lv = v === 'abu' ? ABU : OCC;
+    $('p3-level').innerHTML = '<option value="-1">All levels</option>' + lv.map(function (l, i) {
+      return '<option value="' + i + '">' + esc(l) + '</option>';
+    }).join('');
+  }
+  function colorsFor(counts, pal) {
+    var present = []; counts.forEach(function (c, i) { if (c > 0) present.push(i); });
+    var rank = {}; present.forEach(function (i, r) { rank[i] = pal[r % pal.length]; });
+    return rank;
+  }
+  function p3Update() {
+    var pv = $('p3-park').value, ps = pv === ALL_LABEL ? -1 : parkIdx[pv];
+    var cat = $('p3-cat').value, ci = cat === 'All Categories' ? -1 : CAT.indexOf(cat);
+    var v = $('p3-var').value, li = parseInt($('p3-level').value, 10);
+    var aC = zero(ABU.length), oC = zero(OCC.length), cnt = zero(P), i;
+    for (i = 0; i < N; i++) {
+      if (ci >= 0 && R.k[i] !== ci) continue;
+      var p = R.p[i];
+      if (ps < 0 || p === ps) { aC[R.a[i]]++; oC[R.o[i]]++; }
+      var code = v === 'abu' ? R.a[i] : R.o[i];
+      if (li < 0 || code === li) cnt[p]++;
+    }
+    function chart(id, labels, counts, pal, xl) {
+      var col = colorsFor(counts, pal), items = [];
+      counts.forEach(function (c, j) { if (c > 0) items.push(j); });
+      items.sort(function (x, y) { return counts[y] - counts[x]; });
+      barChart($(id), { cats: items.map(function (j) { return labels[j]; }), series: [{ name: 'n', color: '#999' }],
+        vals: [items.map(function (j) { return counts[j]; })], colors: items.map(function (j) { return col[j]; }),
+        mode: 'single', legend: false, xlab: xl });
+    }
+    chart('p3-abu-chart', ABU, aC, SET2, 'Species Count (by abundance level)');
+    chart('p3-occ-chart', OCC, oC, DARK2, 'Species Count (by occurrence status)');
+    var lvName = li < 0 ? null : (v === 'abu' ? ABU[li] : OCC[li]);
+    var def = lvName ? (v === 'abu' ? AB_DEF[lvName] : OC_DEF[lvName]) : null;
+    var title = li < 0 ? 'Species count (all levels)' : (v === 'abu' ? 'Abundance: ' : 'Occurrence: ') + lvName;
+    setMap('p3', {
+      vals: cnt, sizes: cnt, ramp: 'viridis', suffix: '', domain: null,
+      highlights: [{ i: ps, color: '#dc2626' }],
+      title: title + (ci < 0 ? '' : ' \u2013 ' + cat), sizeLabel: 'number of species',
+      extra: ps >= 0 ? '<div class="small"><span style="display:inline-block;width:10px;height:10px;border:3px solid #dc2626;border-radius:50%"></span> Red ring = selected park.</div>' : '',
+      note: lvName ? '<b>' + esc(lvName) + '</b>' + (def ? ': ' + esc(def) + '.' : '.') : '',
+      popup: function (x) {
+        return '<b>' + esc(parks[x].n) + ' (' + esc(parks[x].c) + ')</b><hr style="margin:4px 0">' + esc(title) + ': <b>' + fmt(cnt[x]) + '</b>';
+      }
+    });
+  }
+  on('p3-var', 'change', function () { p3Levels(); p3Update(); });
+  ['p3-park', 'p3-cat', 'p3-level'].forEach(function (id) { on(id, 'change', p3Update); });
+  on('p3-park', 'change', function () { var v = $('p3-park').value; if (v !== ALL_LABEL) flyToPark('p3', parkIdx[v]); });
+  p3Levels();
+
+  /* ================= Panel 4: Scientific Evidence ================= */
+  var p4Table = makeTable($('p4-table'), ['Park', 'Species', 'Obs', 'Vouch', 'Ref'], { simple: true });
+  function p4Update() {
+    var pv = $('p4-park').value, ps = pv === ALL_LABEL ? -1 : parkIdx[pv], mv = $('p4-var').value;
+    var pm = zero(P), cs = [], i, j;
+    for (j = 0; j < CAT.length; j++) cs.push([0, 0, 0]);
+    var top = [];   // [total, rowIndex]
+    for (i = 0; i < N; i++) {
+      var p = R.p[i], o = R.ob[i], v = R.vo[i], r = R.rf[i];
+      pm[p] += mv === 'ob' ? o : mv === 'vo' ? v : mv === 'rf' ? r : o + v + r;
+      if (ps >= 0 && p !== ps) continue;
+      var c = cs[R.k[i]]; c[0] += o; c[1] += v; c[2] += r;
+      var tot = o + v + r;
+      if (top.length < 10 || tot > top[top.length - 1][0]) {
+        var pos = top.length;
+        while (pos > 0 && top[pos - 1][0] < tot) pos--;
+        top.splice(pos, 0, [tot, i]);
+        if (top.length > 10) top.pop();
+      }
+    }
+    var items = [];
+    for (j = 0; j < CAT.length; j++) { var s = cs[j][0] + cs[j][1] + cs[j][2]; if (s > 0) items.push({ j: j, t: s }); }
+    items.sort(function (a, b) { return b.t - a.t; });
+    var names = ['Observations', 'Vouchers', 'References'], cols = ['#1b9e77', '#d95f02', '#7570b3'];
+    barChart($('p4-chart'), {
+      cats: items.map(function (it) { return CAT[it.j]; }),
+      series: names.map(function (n, q) { return { name: n, color: cols[q] }; }),
+      vals: names.map(function (n, q) { return items.map(function (it) { return cs[it.j][q]; }); }),
+      mode: 'stack', xlab: 'Total Evidence Records'
+    });
+    p4Table.setRows(top.map(function (t) {
+      var r = t[1];
+      return [parks[R.p[r]].c, dict.sci[R.si[r]], R.ob[r], R.vo[r], R.rf[r]];
+    }));
+    var lab = { tot: 'Total evidence records', ob: 'Observations', vo: 'Vouchers', rf: 'References' }[mv];
+    setMap('p4', {
+      vals: pm, sizes: pm, ramp: 'viridis', suffix: '', domain: null, highlights: [{ i: ps, color: '#dc2626' }],
+      title: lab + ' (all species)', sizeLabel: 'number of records',
+      extra: ps >= 0 ? '<div class="small"><span style="display:inline-block;width:10px;height:10px;border:3px solid #dc2626;border-radius:50%"></span> Red ring = selected park.</div>' : '',
+      popup: function (x) {
+        return '<b>' + esc(parks[x].n) + ' (' + esc(parks[x].c) + ')</b><hr style="margin:4px 0">' + esc(lab) + ': <b>' + fmt(pm[x]) + '</b>';
+      }
+    });
+  }
+  ['p4-park', 'p4-var'].forEach(function (id) { on(id, 'change', p4Update); });
+  on('p4-park', 'change', function () { var v = $('p4-park').value; if (v !== ALL_LABEL) flyToPark('p4', parkIdx[v]); });
+
+  /* ================= Panel 5: Ozone & Rarity ================= */
+  var p5Table = makeTable($('p5-table'), ['Park', 'Scientific Name', 'Common Name', 'Global Rank', 'State Rank'], { per: 8, colFilters: true });
+  (function () {   // static pieces: ozone chart + rarity table
+    var OZ = dict.oz, ozByPark = []; var i, j;
+    for (i = 0; i < P; i++) ozByPark.push(zero(OZ.length));
+    var seen = {}, rows = [];
+    for (i = 0; i < N; i++) {
+      if (R.z[i] > 0) ozByPark[R.p[i]][R.z[i] - 1]++;
+      if (R.g[i] > 0 && R.s[i] > 0) {
+        var key = R.p[i] + '|' + R.si[i] + '|' + R.cm[i] + '|' + R.g[i] + '|' + R.s[i];
+        if (!seen[key]) {
+          seen[key] = 1;
+          rows.push([parks[R.p[i]].c, dict.sci[R.si[i]], R.cm[i] ? dict.com[R.cm[i] - 1] : '', dict.gr[R.g[i] - 1], dict.sr[R.s[i] - 1]]);
+        }
+      }
+    }
+    p5Table.setRows(rows);
+    var tots = ozByPark.map(function (a, pi) { return { pi: pi, t: a.reduce(function (x, y) { return x + y; }, 0) }; }).filter(function (o) { return o.t > 0; });
+    tots.sort(function (a, b) { return b.t - a.t; });
+    var thr = tots.length >= 20 ? tots[19].t : 0;
+    tots = tots.filter(function (o) { return o.t >= thr; });
+    var n = OZ.length;
+    var ser = OZ.map(function (z, q) { return { name: z, color: ramp('ylorrd', n === 1 ? 0.55 : 0.25 + 0.7 * q / (n - 1)) }; });
+    barChart($('p5-chart'), {
+      cats: tots.map(function (o) { return parks[o.pi].n; }), series: ser,
+      vals: OZ.map(function (z, q) { return tots.map(function (o) { return ozByPark[o.pi][q]; }); }),
+      mode: 'stack', xlab: 'Number of Ozone-Sensitive Plants'
+    });
+  })();
+  var G5 = dict.gr.map(function (s) { return /^G5/.test(s); });
+  var SIMP = dict.sr.map(function (s) { return /S[12](?![0-9])/.test(s); });
+  function p5Update() {
+    var v = $('p5-var').value, cnt = zero(P), i, lab, size, note;
+    for (i = 0; i < N; i++) {
+      if (v === 'oz') { if (R.z[i] > 0) cnt[R.p[i]]++; }
+      else if (v === 'sec') { if (R.g[i] > 0 && R.s[i] > 0 && G5[R.g[i] - 1] && SIMP[R.s[i] - 1]) cnt[R.p[i]]++; }
+      else if (R.g[i] > 0 && R.s[i] > 0) cnt[R.p[i]]++;
+    }
+    if (v === 'oz') { lab = 'Ozone-sensitive plant species'; size = 'ozone-sensitive species'; }
+    else if (v === 'sec') { lab = 'Globally secure (G5) but state-imperiled (S1/S2)'; size = 'such species'; }
+    else { lab = 'Species with both a Global and a State Rank'; size = 'ranked species'; }
+    setMap('p5', {
+      vals: cnt, sizes: cnt, ramp: v === 'oz' ? 'ylorrd' : 'viridis', suffix: '', domain: null, highlights: [],
+      title: lab, sizeLabel: size,
+      popup: function (x) {
+        return '<b>' + esc(parks[x].n) + ' (' + esc(parks[x].c) + ')</b><hr style="margin:4px 0">' + esc(lab) + ': <b>' + fmt(cnt[x]) + '</b>';
+      }
+    });
+  }
+  on('p5-var', 'change', p5Update);
+
+  /* ----- start ----- */
+  ['p1', 'p2', 'p3', 'p4', 'p5'].forEach(registerMap);
+  p1Update(); p2Update(); p3Update(); p4Update(); p5Update();
+  var ld = $('nps-loading'); if (ld) ld.style.display = 'none';
+}
+
+if (typeof DecompressionStream === 'undefined') {
+  var ld0 = $('nps-loading');
+  if (ld0) ld0.innerHTML = '<b>This browser is too old to open this file.</b> Please use a recent Chrome, Edge, Firefox or Safari.';
+} else {
+  loadData().then(init).catch(function (err) {
+    console.error(err);
+    var ld = $('nps-loading');
+    if (ld) ld.innerHTML = '<b>Could not load the data.</b> ' + esc(err && err.message);
+  });
+}
+})();
+)---"
+
+tagList(
+  tags$style(HTML(css_app)),
+  div(id = "nps-loading", class = "alert alert-info", "Loading data\u2026"),
+  navset_tab(guide, p1, p2, p3, p4, p5),
+  tags$script(id = "nps-data", type = "text/plain", HTML(data_b64)),
+  tags$script(HTML(engine_js)))
+```
