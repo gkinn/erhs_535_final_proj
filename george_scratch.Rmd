@@ -55,10 +55,26 @@ ggplot() +
 
 az_units <- park_bounds %>% 
   filter(state == "AZ")
-leaflet(park_bounds) %>%
+
+# making leaflet map
+# merge species data with park bounds
+spp_summary <- nps_species_data %>% 
+  group_by(unit_code, categoryname) %>% 
+  summarise(count = n())
+poly_w_spp <- park_bounds %>%
+  left_join(spp_summary, join_by(unit_code)) %>% 
+  pivot_wider(names_from = categoryname, values_from = count) %>% 
+  mutate(all = rowSums(across(Amphibian:Archaea), na.rm = T))
+
+pal <- colorNumeric("viridis", poly_w_spp$all)
+leaflet(poly_w_spp) %>%
   setView(lng = -97, lat = 40, zoom = 04) %>% 
   addProviderTiles("Stadia.AlidadeSmooth") %>% 
-  addPolygons(color = "#d2925a", fillOpacity = 0.9, label = ~unit_name)
+  addPolygons(#color = "#d2925a", 
+              fillOpacity = 0.9, 
+              label = ~ paste(unit_name, all), 
+              fillColor = ~ pal(all),
+              color = ~ pal(all))
 ```
 
 ``` {r practice_mapping_centroids}
