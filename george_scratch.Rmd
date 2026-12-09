@@ -55,10 +55,41 @@ ggplot() +
 
 az_units <- park_bounds %>% 
   filter(state == "AZ")
-leaflet(park_bounds) %>%
+```
+
+``` {r make_leaflet_map}
+# create list of taxa groups that can be plotted
+taxa_list <- nps_species_data %>%
+  pull(categoryname) %>% 
+  unique()
+# create summary counts for each taxon
+taxa_summary <- nps_species_data %>% 
+  group_by(unit_code, categoryname) %>% 
+  summarise(count = n())
+# add park unit polygons to species data
+taxa_w_geom <- park_bounds %>%
+  left_join(taxa_summary, join_by(unit_code)) %>% 
+  pivot_wider(names_from = categoryname, values_from = count) %>% 
+  mutate(All = rowSums(pick(all_of(taxa_list)), na.rm = TRUE))
+
+### make leaflet plot
+m <- leaflet(taxa_w_geom) %>%
   setView(lng = -97, lat = 40, zoom = 04) %>% 
-  addProviderTiles("Stadia.AlidadeSmooth") %>% 
-  addPolygons(color = "#d2925a", fillOpacity = 0.9, label = ~unit_name)
+  addProviderTiles("Stadia.AlidadeSmooth")
+# choose taxa to map, each as separate layer
+taxa_to_map <- c(taxa_list[1:5], "All")
+for (taxon in taxa_to_map) {
+  pal <- colorNumeric("viridis", taxa_w_geom[[taxon]])
+  m <- m %>% addPolygons(data = taxa_w_geom,
+                         fillOpacity = 0.9,
+                         label = ~ paste(unit_name, taxa_w_geom[[taxon]]),
+                         group = taxon,
+                         fillColor = ~ pal(taxa_w_geom[[taxon]]),
+                         color = ~ pal(taxa_w_geom[[taxon]]))
+}
+# add layer control
+m <- m %>% addLayersControl(baseGroups = taxa_to_map)
+m
 ```
 
 ``` {r practice_mapping_centroids}
