@@ -7,8 +7,11 @@ output:
 ---
 
 ```{r setup, include=FALSE}
+library(tidyverse)
 library(flexdashboard)
 library(NPSpecies)
+library(leaflet)
+library(sf)
 ```
 
 ``` {r read in data}
@@ -35,8 +38,7 @@ Column {data-width=650}
 
 ### Chart A
 
-```{r}
-# main leaflet map
+```{r leaflet_map}
 # create list of taxa groups that can be plotted
 taxa_list <- nps_species_data %>%
   pull(categoryname) %>% 
