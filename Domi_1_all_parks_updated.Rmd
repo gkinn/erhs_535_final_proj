@@ -11,9 +11,6 @@ output:
 ---
 
 ```{r setup, include=FALSE}
-# Knit this file once -> you get ONE self-contained HTML file.
-# The HTML needs no R, no Shiny server and no chunk-by-chunk running:
-# all filtering, charts, tables and maps run in the browser (JavaScript).
 knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
 ```
 
@@ -59,9 +56,6 @@ category_list <- sort(unique(nps_data$CategoryName))
 ```
 
 ```{r park-coordinates}
-# Park coordinates (the 63 parks from your map code). The five extra rows are
-# NPSpecies units whose names contain "National Park" but that are not in the
-# list of 63; their coordinates are approximate.
 all_63_parks <- tribble(
   ~ParkCode, ~lat, ~lng,
   "ACAD", 44.3386, -68.2733,   "NPSA", -14.2583, -170.6833,
@@ -97,11 +91,11 @@ all_63_parks <- tribble(
   "YELL", 44.4280, -110.5885,  "YOSE", 37.8651, -119.5383,
   "ZION", 37.2982, -113.0263,
   # extra NPSpecies units (approximate centres)
-  "SEKI", 36.5000, -118.6500,  # Sequoia and Kings Canyon (combined record)
-  "WEAR", 66.9000, -162.5900,  # Western Arctic National Parklands
-  "BAWA", 39.0500, -76.8500,   # Baltimore-Washington Parkway
-  "OXRU", 38.8300, -76.9900,   # Oxon Run Parkway
-  "WOTR", 38.9366, -77.2649    # Wolf Trap
+  "SEKI", 36.5000, -118.6500,
+  "WEAR", 66.9000, -162.5900,
+  "BAWA", 39.0500, -76.8500,
+  "OXRU", 38.8300, -76.9900,
+  "WOTR", 38.9366, -77.2649
 )
 
 parks_tbl <- nps_data %>%
@@ -114,7 +108,6 @@ stopifnot(identical(parks_tbl$ParkName, park_list))
 ```
 
 ```{r boundaries}
-# U.S. boundaries: lower 48 states + Alaska + Hawaii
 sf_use_s2(FALSE)
 geom_of <- function(m) {
   g <- st_geometry(st_as_sf(m))
@@ -124,18 +117,15 @@ geom_of <- function(m) {
 usa <- st_cast(st_sf(geometry = geom_of(maps::map("world", regions = "USA", fill = TRUE, plot = FALSE))),
                "POLYGON", warn = FALSE)
 cen <- suppressWarnings(st_coordinates(st_centroid(st_geometry(usa))))
-keep <- (cen[, 2] > 51 & cen[, 1] < -129) |                                    # Alaska
-        (cen[, 2] > 18 & cen[, 2] < 23 & cen[, 1] > -161 & cen[, 1] < -154)   # Hawaii
+keep <- (cen[, 2] > 51 & cen[, 1] < -129) |  
+        (cen[, 2] > 18 & cen[, 2] < 23 & cen[, 1] > -161 & cen[, 1] < -154) 
 mainland <- st_sf(geometry = geom_of(maps::map("state", fill = TRUE, plot = FALSE)))
 mainland <- st_sf(geometry = suppressWarnings(
   st_simplify(st_geometry(mainland), dTolerance = 0.01, preserveTopology = TRUE)))
-# Alaska and Hawaii are kept un-simplified so the islands keep their shape
 borders <- rbind(mainland, st_sf(geometry = st_geometry(usa)[keep]))
 ```
 
 ```{r encode-data}
-# Compact encoding of the whole dataset (one row per species per park).
-# It is compressed and embedded in the HTML, and decoded by the browser.
 enc0 <- function(x) { f <- factor(x); list(code = as.integer(f) - 1L, lev = levels(f)) }
 enc1 <- function(x) { f <- factor(x); list(code = ifelse(is.na(f), 0L, as.integer(f)), lev = levels(f)) }
 num  <- function(x) as.integer(round(coalesce(x, 0)))
@@ -196,8 +186,6 @@ how_to <- function(...) {
     tags$summary(class = "fw-semibold", "How to use this tab"),
     tags$ol(class = "mt-2 mb-0", ...))}
 
-# Plain Bootstrap-5 layout helpers (no bslib components, so the page behaves the
-# same with any bslib/rmarkdown version)
 sidebar <- function(..., width = 340) tags$aside(class = "nps-side", ...)
 layout_sidebar <- function(sidebar, ..., fillable = FALSE) {
   div(class = "nps-layout", sidebar, div(class = "nps-main", ...))
@@ -228,7 +216,6 @@ defs <- function(...) {
     tagList(tags$dt(x[[1]]), tags$dd(class = "mb-1", x[[2]]))))
 }
 
-# Left-sidebar block (placed under the dropdowns): reading guide, glossary, live legend
 legend_blocks <- function(pid, how, glossary) {
   tagList(
     div(class = "legend-box", tags$h6("How to read the map"), how),
