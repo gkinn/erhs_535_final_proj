@@ -290,7 +290,7 @@ cat_choices <- c("All Categories", category_list)
 guide <- nav_panel(
   title = "0. Guide",
   simple_card("Welcome to the NPSpecies Comprehensive Explorer",
-    p("This page explores species lists from the U.S. National Park Service (NPSpecies database). ",
+    p("This page explores species lists from the U.S. National Park Service’s NPSpecies database of accepted species for national parks. These are aggregated from individual parks which vary in the extent of their sampling and their respective Inventory and Monitoring Networks whose stated goals are establishing verified lists of vascular plant and vertebrate species in their respective parks.  ",
       "Use the tabs at the top to move between analyses. Each tab has a collapsible 'How to use this tab' box, ",
       "an interactive map of the parks (Alaska and Hawaii included) and a legend on the left explaining every term."),
     tags$ul(
