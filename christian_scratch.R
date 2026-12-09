@@ -1,12 +1,69 @@
 
 library(tidytuesdayR)
-
 library(devtools)
-devtools::install_github("frankiethull/NPSpecies")
 library(tidyverse)
 library(stringr)
+library(NPSpecies)
+library(RColorBrewer)
+library(plotly)
+library(tibble)
+#read in data
 nps_species_data <- NPSpecies::species
 
+##cleaning species lists. Filtering to just national parks, removing just Genus,
+#removing subspecies, removing not in park, removing old taxa
+
+park_species_clean <- nps_species_data %>% 
+  filter(str_detect(ParkName, "National Park"),
+         !str_detect(ParkName, "Parkway"),
+         !str_detect(ParkName, "Performing"),
+         str_count(SciName, boundary("word")) == 2,
+  ) %>% 
+  mutate(occurence = as.factor(Occurrence),
+         category = as.factor(CategoryName),
+         TaxonRecordStatus = as.factor(TaxonRecordStatus)) %>% 
+  filter(occurence == "Present",
+         TaxonRecordStatus == "Active") %>% 
+  select(ParkCode, ParkName, category, SciName) %>%
+  distinct()
+
+#making the numeric matrix I pass to the heatmap
+heatmap_input <- park_species_clean %>% 
+  count(ParkName, category) %>% 
+  pivot_wider(names_from = category,
+              values_from = n,
+              values_fill = 0) %>% 
+  column_to_rownames(var = "ParkName")
+
+heatmap_input <- as.matrix(heatmap_input)
+
+#cleaning up names for the axis
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input), "National Park")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input), "and Preserve")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input), " s$")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input), " of (?=American Samoa)")
+
+#reordering the axes
+species_totals <- colSums(heatmap_input)
+heatmap_input <- heatmap_input[, order(species_totals, decreasing = TRUE)]
+park_total <- rowSums(heatmap_input)
+heatmap_input <- heatmap_input[order(park_total, decreasing = TRUE), ]
+
+#plot
+plot_ly(x = colnames(heatmap_input),
+        y = rownames(heatmap_input), 
+        z = log1p(heatmap_input),
+        type = "heatmap",
+        colors = "Greens") %>% 
+  layout(margin = list(l=120),
+         yaxis = list(autorange = "reversed"),
+         title = "Heatmap of log species counts in national parks",
+         xaxis = list(title = "Official National Parks (2024)"),
+         yaxis = list(title = "NPS Species Categories"))
+
+
+
+#shorten the data frame to just what I'm using here
 short_species_data <- nps_species_data %>% 
   select(-Synonyms) %>% 
   filter(str_detect(ParkName, "National Park$"))
@@ -74,13 +131,9 @@ heat_data <- column_to_rownames(short_distinct, var = "ParkName")
 heat_data <- as.matrix(heat_data)  
 heatmap(heat_data, Colv = NA, Rowv = NA)  
 
-library(datasets)
-as.matrix(mtcars)
-head(mtcars)
-cars <- mtcars
 
 ##cleaning species lists, clean, processed. Filtering to just national parks, 
-#removing duplicates, removing just Genus, removing subspecie, removing not in park
+#removing duplicates, removing just Genus, removing subspecies, removing not in park
 
 park_species_clean <- nps_species_data %>% 
   filter(str_detect(ParkName, "National Park"),
@@ -96,7 +149,6 @@ park_species_clean <- nps_species_data %>%
   select(ParkCode, ParkName, category, SciName) %>%
   distinct()
 
-#need to exclude parkway and wolf trap
 
 heatmap_input <- park_species_clean %>% 
   count(ParkName, category) %>% 
@@ -110,18 +162,28 @@ heatmap_input <- park_species_clean %>%
 library(RColorBrewer)
 library(plotly)
 pal <- brewer.pal(9, "BuGn")
-heatmap_input %>% 
-  as.matrix() %>% 
-  heatmap(col = pal)
 
-plot_ly(x = colnames(heatmap_input), y = rownames(heatmap_input), z = heatmap_input, type = "heatmap") %>% 
-  layout(margin = list(l=120))
+heatmap_input <- as.matrix(heatmap_input)
+heat_log <- log1p(heatmap_input)
+rownames(heatmap_input) <- str_remove(rownames(heat_log), "National Park")
+rownames(heatmap_input) <- str_remove(rownames(heat_log), "and Preserve")
+rownames(heatmap_input) <- str_remove(rownames(heat_log), " s$")
+rownames(heatmap_input) <- str_remove(rownames(heat_log), " of (?=American Samoa)")
 
-library(ggplot2)
-ggheat_data <- park_species_clean %>% 
-  count(ParkName, category)
-library(viridis)
+species_totals <- colSums(heatmap_input)
+heatmap_input <- heatmap_input[, order(species_totals, decreasing = TRUE)]
+park_total <- rowSums(heatmap_input)
+heatmap_input <- heatmap_input[order(park_total, decreasing = TRUE), ]
 
-ggplot(ggheat_data, aes(ParkName, category, fill = n)) +
-  geom_tile() +
-  scale_fill_viridis()
+plot_ly(x = colnames(heatmap_input),
+        y = rownames(heatmap_input), 
+        z = log1p(heatmap_input),
+        type = "heatmap",
+        colors = "Greens") %>% 
+  layout(margin = list(l=120),
+         yaxis = list(autorange = "reversed"),
+         title = "Heatmap of log species counts in national parks",
+         xaxis = list(title = "Official National Parks (2024)"),
+         yaxis = list(title = "NPS Species Categories"))
+
+
