@@ -19,7 +19,10 @@ nps_meta <- read_tsv("data/nps_unit_metadata.tsv")
 
 nps_species_data <- NPSpecies::species %>%
   rename(unit_code = ParkCode) %>%
-  rename_with(str_to_lower)
+  rename_with(str_to_lower) %>%
+  filter(str_count(sciname, boundary("word")) == 2,
+         occurrence == "Present",
+         taxonrecordstatus == "Active")
 
 park_bounds <- st_read("data/admin_bounds.gdb/") %>%
   st_transform("+proj=longlat +ellps=WGS84 +datum=WGS84") %>%
