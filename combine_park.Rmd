@@ -89,13 +89,7 @@ all_63_parks <- tribble(
   "VOYA", 48.4841, -92.8271,   "WHSA", 32.7872, -106.3257,
   "WICA", 43.6046, -103.4213,  "WRST", 61.7104, -142.9857,
   "YELL", 44.4280, -110.5885,  "YOSE", 37.8651, -119.5383,
-  "ZION", 37.2982, -113.0263,
-  # extra NPSpecies units (approximate centres)
-  "SEKI", 36.5000, -118.6500,
-  "WEAR", 66.9000, -162.5900,
-  "BAWA", 39.0500, -76.8500,
-  "OXRU", 38.8300, -76.9900,
-  "WOTR", 38.9366, -77.2649
+  "ZION", 37.2982, -113.0263
 )
 
 parks_tbl <- nps_data %>%
@@ -123,6 +117,156 @@ mainland <- st_sf(geometry = geom_of(maps::map("state", fill = TRUE, plot = FALS
 mainland <- st_sf(geometry = suppressWarnings(
   st_simplify(st_geometry(mainland), dTolerance = 0.01, preserveTopology = TRUE)))
 borders <- rbind(mainland, st_sf(geometry = st_geometry(usa)[keep]))
+```
+
+```{r george-panel, results='hide'}
+library(stringr)
+gdb_path <- "data/admin_bounds.gdb/"
+if (!dir.exists(gdb_path)) {
+  gdb_path <- tryCatch({
+    zf <- tempfile(fileext = ".zip"); ex <- tempfile("george_repo")
+    utils::download.file("https://codeload.github.com/gkinn/erhs_535_final_proj/zip/HEAD",
+                         zf, mode = "wb", quiet = TRUE)
+    utils::unzip(zf, exdir = ex)
+    hits <- list.files(ex, pattern = "^admin_bounds\\.gdb$", recursive = TRUE,
+                       include.dirs = TRUE, full.names = TRUE)
+    if (length(hits)) hits[1] else NA_character_
+  }, error = function(e) NA_character_)
+}
+george_ok <- !is.na(gdb_path) && dir.exists(gdb_path)
+
+george_map <- NULL
+george_note <- NULL
+if (george_ok) {
+  sf_use_s2(TRUE)
+
+  nps_species_data <- NPSpecies::species %>%
+    rename(unit_code = ParkCode) %>%
+    rename_with(str_to_lower) %>%
+    filter(str_count(sciname, boundary("word")) == 2,
+           occurrence == "Present",
+           taxonrecordstatus == "Active")
+
+  park_bounds <- st_read(gdb_path) %>%
+    st_transform("+proj=longlat +ellps=WGS84 +datum=WGS84") %>%
+    mutate(shape = st_cast(shape, to = "MULTIPOLYGON")) %>%
+    mutate(shape = st_make_valid(shape)) %>%
+    mutate(centroid = st_centroid(shape, of_largest_polygon = T),
+           lon = st_coordinates(centroid)[, 1],
+           lat = st_coordinates(centroid)[, 2])
+  names(park_bounds)[names(park_bounds) == "shape"] <- "geometry"
+  st_geometry(park_bounds) <- "geometry"
+
+  sf_use_s2(FALSE)
+  st_geometry(park_bounds) <- suppressWarnings(
+    st_simplify(st_geometry(park_bounds), dTolerance = 0.006, preserveTopology = TRUE))
+  st_geometry(park_bounds) <- st_as_sfc(
+    st_as_binary(st_set_precision(st_geometry(park_bounds), 1e4)), crs = 4326)
+  sf_use_s2(TRUE)
+
+  taxa_list <- nps_species_data %>%
+    pull(categoryname) %>%
+    unique()
+  taxa_summary <- nps_species_data %>%
+    group_by(unit_code, categoryname) %>%
+    summarise(count = n())
+  taxa_w_geom <- park_bounds %>%
+    left_join(taxa_summary, join_by(unit_code)) %>%
+    pivot_wider(names_from = categoryname, values_from = count) %>%
+    mutate(All = rowSums(pick(all_of(taxa_list)), na.rm = TRUE))
+
+  m <- leaflet(taxa_w_geom) %>%
+    setView(lng = -97, lat = 40, zoom = 04) %>%
+    addProviderTiles("Stadia.AlidadeSmooth")
+  taxa_to_map <- c("All", taxa_list[1:2], taxa_list[6:7])
+  for (taxon in taxa_to_map) {
+    pal <- colorNumeric("viridis", taxa_w_geom[[taxon]])
+    m <- m %>% addPolygons(data = taxa_w_geom,
+                           fillOpacity = 0.9,
+                           label = ~ paste(unit_name, taxa_w_geom[[taxon]]),
+                           group = taxon,
+                           fillColor = ~ pal(taxa_w_geom[[taxon]]),
+                           color = ~ pal(taxa_w_geom[[taxon]]))
+  }
+
+  m <- m %>% addLayersControl(baseGroups = taxa_to_map)
+
+  m$width <- "100%"; m$height <- 600
+  george_map <- m %>% onRender("function(el, x) {
+    var map = this;
+    if (window.ResizeObserver) new ResizeObserver(function() { map.invalidateSize(); }).observe(el);
+  }")
+
+  g_top <- taxa_w_geom %>% st_drop_geometry() %>%
+    distinct(unit_code, unit_name, All) %>% arrange(desc(All)) %>% head(3)
+  g_top_txt <- paste0(g_top$unit_name, " (", formatC(g_top$All, format = "d", big.mark = ","), ")", collapse = "; ")
+  g_units_n <- n_distinct(taxa_w_geom$unit_code)
+} else {
+  warning("Panel 6 skipped: data/admin_bounds.gdb not found and could not be downloaded.")
+  taxa_to_map <- character(0); g_top_txt <- ""; g_units_n <- 0
+  george_note <- "The boundary file (data/admin_bounds.gdb) could not be found or downloaded when this page was knitted. Put the folder in a 'data' folder next to the Rmd (from github.com/gkinn/erhs_535_final_proj) and knit again."
+}
+```
+
+```{r christian-panel}
+nps_species_data_c <- NPSpecies::species
+
+park_species_clean <- nps_species_data_c %>%
+  filter(str_detect(ParkName, "National Park"),
+         !str_detect(ParkName, "Parkway"),
+         !str_detect(ParkName, "Performing"),
+         str_count(SciName, boundary("word")) == 2,
+  ) %>%
+  mutate(occurence = as.factor(Occurrence),
+         category = as.factor(CategoryName),
+         TaxonRecordStatus = as.factor(TaxonRecordStatus)) %>%
+  filter(occurence == "Present",
+         TaxonRecordStatus == "Active") %>%
+  select(ParkCode, ParkName, category, SciName) %>%
+  distinct()
+
+heatmap_input <- park_species_clean %>%
+  count(ParkName, category) %>%
+  pivot_wider(names_from = category,
+              values_from = n,
+              values_fill = 0) %>%
+  column_to_rownames(var = "ParkName")
+
+heatmap_input <- as.matrix(heatmap_input)
+
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input),
+                                      "National Park")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input),
+                                      "and Preserve")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input),
+                                      " s$")
+rownames(heatmap_input) <- str_remove(rownames(heatmap_input),
+                                      " of (?=American Samoa)")
+
+species_totals <- colSums(heatmap_input)
+heatmap_input <- heatmap_input[, order(species_totals, decreasing = TRUE)]
+park_total <- rowSums(heatmap_input)
+heatmap_input <- heatmap_input[order(park_total, decreasing = TRUE), ]
+
+christian_plot <- plotly::plot_ly(x = colnames(heatmap_input),
+        y = rownames(heatmap_input),
+        z = log1p(heatmap_input),
+        type = "heatmap",
+        colors = "Greens",
+        height = 1150) %>%
+  plotly::layout(margin = list(l=120),
+         yaxis = list(autorange = "reversed"),
+         title = "Log Species Counts in National Parks",
+         xaxis = list(title = "NPS Species List Categories)"),
+         yaxis = list(title = "National Parks (2024)"))
+
+christian_plot <- tryCatch(plotly::partial_bundle(christian_plot), error = function(e) christian_plot)
+
+c_park_tot <- sort(rowSums(heatmap_input), decreasing = TRUE)
+c_cat_tot  <- sort(colSums(heatmap_input), decreasing = TRUE)
+c_txt_parks <- paste0(trimws(names(c_park_tot)[1:3]), " (", formatC(c_park_tot[1:3], format = "d", big.mark = ","), ")", collapse = "; ")
+c_txt_cats  <- paste0(names(c_cat_tot)[1:3], " (", formatC(c_cat_tot[1:3], format = "d", big.mark = ","), ")", collapse = "; ")
+c_dims <- dim(heatmap_input)
 ```
 
 ```{r encode-data}
@@ -290,21 +434,20 @@ cat_choices <- c("All Categories", category_list)
 guide <- nav_panel(
   title = "0. Guide",
   simple_card("Welcome to the NPSpecies Comprehensive Explorer",
-    p("This page explores species lists from the U.S. National Park Service (NPSpecies database). ",
+    p("This page explores species lists from the U.S. National Park Service’s NPSpecies database of accepted species for national parks. These are aggregated from individual parks which vary in the extent of their sampling and their respective Inventory and Monitoring Networks whose stated goals are establishing verified lists of vascular plant and vertebrate species in their respective parks.  ",
       "Use the tabs at the top to move between analyses. Each tab has a collapsible 'How to use this tab' box, ",
-      "an interactive map of the parks (Alaska and Hawaii included) and a legend on the left explaining every term."),
+      "an interactive map of the parks and a legend on the left explaining every term."),
     tags$ul(
       tags$li(tags$b("1. Park Explorer: "), "profile of a single park (species counts, native share, threatened species, searchable species list)."),
       tags$li(tags$b("2. Compare Parks: "), "side-by-side species counts of two parks by category."),
       tags$li(tags$b("3. Abundance & Occurrence: "), "how common species are and their occurrence status, for one park or all parks."),
       tags$li(tags$b("4. Scientific Evidence: "), "how well species are documented (observations, vouchers, references)."),
-      tags$li(tags$b("5. Ozone & Rarity: "), "ozone-sensitive plants by park, and species whose global and state rarity ranks differ.")),
+      tags$li(tags$b("5. Ozone & Rarity: "), "ozone-sensitive plants by park, and species whose global and state rarity ranks differ."),
+      tags$li(tags$b("6. Species by Park Unit: "), "official boundaries of every NPS unit, colored by the number of species in a chosen taxon group."),
+      tags$li(tags$b("7. Species Heatmap: "), "a park-by-taxon-group heatmap of species counts on a log scale.")),
     p(tags$b("General tips: "), "controls in the left sidebar update the map, charts and tables instantly. ",
       "Click a circle on a map for details; use the layer button (top right of each map) to switch to a topographic, ",
-      "shaded-relief or satellite basemap. Tables can be searched, sorted by clicking a column header, and paged."),
-    p(tags$b("Map basics: "), "each circle is one national park. Circle ", tags$b("color"), " and ", tags$b("size"),
-      " show the variable chosen in that tab; the legend on the left explains the scale. ",
-      "Counts reflect recorded species, so parks with more survey effort can look richer.")))
+      "shaded-relief or satellite basemap. Tables can be searched, sorted by clicking a column header, and paged.")))
 
 p1 <- nav_panel(
   title = "1. Park Explorer",
@@ -451,6 +594,70 @@ p5 <- nav_panel(
       div(class = "col-lg-6", simple_card("Global Rank (GRank) vs. State Rank (SRank) Overview",
         p("Explore species that may be globally secure (G5) yet imperiled at the state level (S1/S2)."),
         div(id = "p5-table"))))))
+
+info_blocks <- function(how, glossary, takeaway) {
+  tagList(
+    div(class = "legend-box", tags$h6("How to read this"), how),
+    div(class = "legend-box", tags$h6("What do the terms mean?"), glossary),
+    div(class = "legend-box", tags$h6("What the result shows"), takeaway))
+}
+
+p6 <- nav_panel(
+  title = "6. Species by Park Unit",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      info_blocks(
+        how = tagList("This is the map to identify species by park unit. Every polygon is the official boundary of one National Park Service unit. ",
+                      "Use the ", tags$b("layer button at the top right of the map"), " to choose which taxon group colors the units: ",
+                      paste(taxa_to_map, collapse = ", "), ". ",
+                      tags$b("Color"), " = number of species recorded in that group (viridis: purple = fewest, yellow = most; ",
+                      "the scale is relative to the chosen group). Hover over a unit to read its name and count."),
+        glossary = defs(
+          list("Park unit", "Any area managed by the National Park Service: national parks, monuments, preserves, seashores, historic sites and more."),
+          list("Species count", "Number of species-level records (two-word scientific names, so no genera or subspecies) whose occurrence is 'Present' and whose taxon record is 'Active' (currently accepted)."),
+          list("All", "The sum of every taxon group in the unit."),
+          list("Grey / no color", "The unit has no species of that group in the database.")),
+        takeaway = tagList(
+          if (george_ok) tagList("The map covers ", tags$b(g_units_n), " NPS units. In 'All', the units with the most species are: ", g_top_txt, ". ",
+                                 "Large units (for example in Alaska) dominate the picture, so compare colors, not areas. ",
+                                 "Small sites are hard to see at national zoom; zoom in with the mouse wheel or the + button.")
+          else "No map data available.",
+          tags$div(class = "mt-2 text-muted", "Basemap: Stadia Alidade Smooth, as in the original. If it does not load (it can require a Stadia API key), the Esri topographic basemap underneath shows instead.")))),
+    how_to(
+      tags$li("Hover over a polygon to see the unit name and its species count for the selected group."),
+      tags$li("Open the layer button (top right) and pick a different taxon group to recolor the units."),
+      tags$li("Zoom with the mouse wheel or the + / - buttons; drag to move the map."),
+      tags$li("This tab follows George's original analysis; its species filter (species-level, Present, Active) is different from tabs 1 to 5.")),
+    if (!is.null(george_note)) div(class = "alert alert-warning", george_note),
+    simple_card("Species by park unit", george_map)))
+
+p7 <- nav_panel(
+  title = "7. Species Heatmap",
+  layout_sidebar(
+    fillable = FALSE,
+    sidebar = sidebar(width = 340,
+      info_blocks(
+        how = tagList("This is the species heatmap. Each row is a national park and each column is a taxon group. ",
+                      "The ", tags$b("darker the green"), ", the more species the park has in that group. ",
+                      "Colors follow log(count + 1), so small groups stay visible next to very large ones. ",
+                      "Hover over a cell to see the park, the group and the log-scale value. Rows are ordered from the most to the least species-rich park, ",
+                      "columns from the most to the least species-rich group."),
+        glossary = defs(
+          list("Species count", "Distinct species-level names (two words) per park whose occurrence is 'Present' and whose taxon record is 'Active'."),
+          list("Taxon group", "NPSpecies category such as Vascular Plant, Insect, Bird, Fungi."),
+          list("Log scale", "log(count + 1): a step from 1 to 10 species looks as large as a step from 100 to 1,000. The color bar shows these log values."),
+          list("White cell", "No species of that group recorded as present in the park (often reflects survey effort).")),
+        takeaway = tagList(
+          tags$b(c_dims[1]), " parks and ", tags$b(c_dims[2]), " taxon groups. Parks with the most species: ", c_txt_parks, ". ",
+          "Most species-rich groups across parks: ", c_txt_cats, "."))),
+    how_to(
+      tags$li("Read across a row to see which groups dominate a park; read down a column to compare parks for one group."),
+      tags$li("Hover over a cell for the exact value; drag on the plot to zoom into a block of parks, double-click to reset."),
+      tags$li("Use the buttons at the top right of the plot (zoom, pan, download as PNG)."),
+      tags$li("This tab follows Christian's original analysis; its species filter is different from tabs 1 to 5, so numbers can differ.")),
+    simple_card("Log species counts in national parks",
+                div(style = "max-height:780px;overflow:auto", christian_plot))))
 
 css_app <- "
 .main-container { max-width: 1600px !important; }
@@ -679,7 +886,7 @@ function init(D) {
 
   /* ----- maps ----- */
   var MAPS = {}, STATE = {};
-  var BOUNDS = [[17, -170], [72, -64]];
+  var BOUNDS = [[24, -125], [50, -66]];
   function renderMap(pid) {
     var o = STATE[pid], m = MAPS[pid];
     if (!o || !m) return;
@@ -1039,7 +1246,9 @@ if (typeof DecompressionStream === 'undefined') {
 tagList(
   tags$style(HTML(css_app)),
   div(id = "nps-loading", class = "alert alert-info", "Loading data\u2026"),
-  navset_tab(guide, p1, p2, p3, p4, p5),
+  navset_tab(guide, p1, p2, p3, p4, p5, p6, p7),
   tags$script(id = "nps-data", type = "text/plain", HTML(data_b64)),
-  tags$script(HTML(engine_js)))
+  tags$script(HTML(engine_js)),
+  # redraw the stand-alone widgets of tabs 6 and 7 (leaflet / plotly) when their tab is shown
+  tags$script(HTML("document.addEventListener('shown.bs.tab', function () { setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 60); });")))
 ```
