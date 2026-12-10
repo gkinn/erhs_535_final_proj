@@ -177,7 +177,7 @@ if (george_ok) {
 
   m <- leaflet(taxa_w_geom) %>%
     setView(lng = -97, lat = 40, zoom = 04) %>%
-    addProviderTiles("Stadia.AlidadeSmooth")
+    addProviderTiles(providers$Esri.WorldTopoMap, group = "Topographic (Esri)")
   taxa_to_map <- c("All", taxa_list[1:2], taxa_list[6:7])
   for (taxon in taxa_to_map) {
     pal <- colorNumeric("viridis", taxa_w_geom[[taxon]])
