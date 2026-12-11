@@ -1,0 +1,93 @@
+---
+title: "scratch dashboard"
+output: 
+  flexdashboard::flex_dashboard:
+    orientation: columns
+    vertical_layout: fill
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(flexdashboard)
+library(NPSpecies)
+library(leaflet)
+library(sf)
+```
+
+``` {r read in data}
+nps_meta <- read_tsv("data/nps_unit_metadata.tsv")
+
+nps_species_data <- NPSpecies::species %>%
+  rename(unit_code = ParkCode) %>%
+  rename_with(str_to_lower) %>%
+  filter(str_count(sciname, boundary("word")) == 2,
+         occurrence == "Present",
+         taxonrecordstatus == "Active")
+
+park_bounds <- st_read("data/admin_bounds.gdb/") %>%
+  st_transform("+proj=longlat +ellps=WGS84 +datum=WGS84") %>%
+  # cast to multipolygon so st_make_valid will work
+  mutate(shape = st_cast(shape, to = "MULTIPOLYGON")) %>%
+  # make valid to fix overlapping edges
+  mutate(shape = st_make_valid(shape)) %>%
+  mutate(centroid = st_centroid(shape, of_largest_polygon = T),
+         lon = st_coordinates(centroid)[, 1],
+         lat = st_coordinates(centroid)[, 2]) %>% 
+  rename(geometry = shape)
+```
+
+Column {data-width=650}
+-----------------------------------------------------------------------
+
+### Chart A
+
+```{r leaflet_map}
+# create list of taxa groups that can be plotted
+taxa_list <- nps_species_data %>%
+  pull(categoryname) %>% 
+  unique()
+# create summary counts for each taxon
+taxa_summary <- nps_species_data %>% 
+  group_by(unit_code, categoryname) %>% 
+  summarise(count = n())
+# add park unit polygons to species data
+taxa_w_geom <- park_bounds %>%
+  left_join(taxa_summary, join_by(unit_code)) %>% 
+  pivot_wider(names_from = categoryname, values_from = count) %>% 
+  mutate(All = rowSums(pick(all_of(taxa_list)), na.rm = TRUE))
+
+### make leaflet plot
+m <- leaflet(taxa_w_geom) %>%
+  setView(lng = -97, lat = 40, zoom = 04) %>% 
+  addProviderTiles("Stadia.AlidadeSmooth")
+# choose taxa to map, each as separate layer
+taxa_to_map <- c("All", taxa_list[1:2], taxa_list[6:7])
+for (taxon in taxa_to_map) {
+  pal <- colorNumeric("viridis", taxa_w_geom[[taxon]])
+  m <- m %>% addPolygons(data = taxa_w_geom,
+                         fillOpacity = 0.9,
+                         label = ~ paste(unit_name, taxa_w_geom[[taxon]]),
+                         group = taxon,
+                         fillColor = ~ pal(taxa_w_geom[[taxon]]),
+                         color = ~ pal(taxa_w_geom[[taxon]]))
+}
+# add layer control
+m <- m %>% addLayersControl(baseGroups = taxa_to_map)
+m
+```
+
+Column {data-width=350}
+-----------------------------------------------------------------------
+
+### Chart B
+
+```{r}
+
+```
+
+### Chart C
+
+```{r}
+
+```
+

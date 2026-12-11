@@ -1,0 +1,127 @@
+---
+title: "George's Scratch Work"
+author: "George Kinney"
+date: "2026-11-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = T, message = F, warning = F, error = F, results = T)
+```
+
+## Load Packages
+``` {r libraries}
+library(tidyverse)
+library(sf)
+library(NPSpecies)
+library(tigris)
+library(leaflet)
+
+default_crs = sf::st_crs(4326)
+```
+
+``` {r read_data}
+# load nps species data
+nps_species_data <- NPSpecies::species %>%
+  rename(unit_code = ParkCode) %>%
+  rename_with(str_to_lower)
+
+# above now replaced by output of make_nps_unit_metadata.tsv script
+nps_meta <- read_tsv("data/nps_unit_metadata.tsv")
+```
+
+``` {r park_boundary_data}
+# only necessary if you want multipolygons of park boundaries
+# otherwise, centroid lat/lon of each unit saved in data/nps_unit_metadata.tsv
+park_bounds <- st_read("data/admin_bounds.gdb/") %>%
+  st_transform("+proj=longlat +ellps=WGS84 +datum=WGS84") %>%
+  # cast to multipolygon so st_make_valid will work
+  mutate(shape = st_cast(shape, to = "MULTIPOLYGON")) %>%
+  # make valid to fix overlapping edges
+  mutate(shape = st_make_valid(shape)) %>%
+  mutate(centroid = st_centroid(shape, of_largest_polygon = T),
+         lon = st_coordinates(centroid)[, 1],
+         lat = st_coordinates(centroid)[, 2]) %>% 
+  rename(geometry = shape)
+
+# map saguaro np unit boundaries
+counties_az <- tigris::counties(state = "AZ")
+saguaro <- park_bounds %>% 
+  filter(unit_code == "SAGU")
+ggplot() +
+  geom_sf(data = counties_az, fill = "white") +
+  geom_sf(data = saguaro, fill = "#d2925a") +
+  coord_sf(xlim = c(-110, -112), ylim = c(31.5, 33))
+
+az_units <- park_bounds %>% 
+  filter(state == "AZ")
+```
+
+``` {r make_leaflet_map}
+# create list of taxa groups that can be plotted
+taxa_list <- nps_species_data %>%
+  pull(categoryname) %>% 
+  unique()
+# create summary counts for each taxon
+taxa_summary <- nps_species_data %>% 
+  group_by(unit_code, categoryname) %>% 
+  summarise(count = n())
+# add park unit polygons to species data
+taxa_w_geom <- park_bounds %>%
+  left_join(taxa_summary, join_by(unit_code)) %>% 
+  pivot_wider(names_from = categoryname, values_from = count) %>% 
+  mutate(All = rowSums(pick(all_of(taxa_list)), na.rm = TRUE))
+
+### make leaflet plot
+m <- leaflet(taxa_w_geom) %>%
+  setView(lng = -97, lat = 40, zoom = 04) %>% 
+  addProviderTiles("Stadia.AlidadeSmooth")
+# choose taxa to map, each as separate layer
+taxa_to_map <- c(taxa_list[1:5], "All")
+for (taxon in taxa_to_map) {
+  pal <- colorNumeric("viridis", taxa_w_geom[[taxon]])
+  m <- m %>% addPolygons(data = taxa_w_geom,
+                         fillOpacity = 0.9,
+                         label = ~ paste(unit_name, taxa_w_geom[[taxon]]),
+                         group = taxon,
+                         fillColor = ~ pal(taxa_w_geom[[taxon]]),
+                         color = ~ pal(taxa_w_geom[[taxon]]))
+}
+# add layer control
+m <- m %>% addLayersControl(baseGroups = taxa_to_map)
+m
+```
+
+``` {r practice_mapping_centroids}
+# plot centroids of all parks
+states <- tigris::states()
+coast <- tigris::coastline() %>% 
+  st_simplify()
+park_bounds_point_only <- park_bounds %>% 
+  st_drop_geometry() %>%
+  select(-centroid) %>% 
+  st_as_sf(coords = c("lon", "lat"), crs = 4326)
+ggplot() +
+  geom_sf(data = states, size = 0.5) +
+  geom_sf(data = coast, size = 0.5) +
+  geom_sf(data = park_bounds_point_only, color = "#d2925a") +
+  coord_sf(xlim = c(-130, -60), ylim = c(24, 50)) +
+  theme_bw()
+```
+
+``` {r species_data_exploration}
+unit_by_cat <- nps_species_data %>% 
+  group_by(unit_code, unit_name = parkname, categoryname) %>% 
+  summarise(count = n())
+unit_overall <- unit_by_cat %>% 
+  group_by(unit_code, unit_name) %>% 
+  summarise(count = sum(count)) %>% 
+  arrange(desc(count))
+birds_by_park <- unit_by_cat %>% 
+  filter(categoryname == "Bird") %>% 
+  arrange(desc(count))
+
+death_valley_birds <- nps_species_data %>%
+  filter(unit_code == "DEVA", categoryname == "Bird") %>% 
+  filter(observations == 0 | recordstatus == "Approved")
+```
